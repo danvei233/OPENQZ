@@ -1,0 +1,5 @@
+{
+  "name": "backup.v1", "unique": false,
+  "description": "虚拟机备份、完整性验证与恢复。",
+  "functions": ["listBackups", "createBackup", "verifyBackup", "restoreBackup", "deleteBackup"]
+}

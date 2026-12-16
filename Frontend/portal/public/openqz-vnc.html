@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>VNC 远程控制台</title>
+  <style>
+    body { margin: 0; background: #111827; color: #fff; font: 14px system-ui, sans-serif; }
+    header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #1f2937; }
+    #status { flex: 1; }
+    button { color: inherit; background: #374151; border: 0; border-radius: 4px; padding: 7px 12px; cursor: pointer; }
+    #screen { width: 100vw; height: calc(100vh - 52px); overflow: hidden; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>VNC 远程控制台</strong>
+    <span id="status">正在连接</span>
+    <button id="send-keys" type="button">Ctrl + Alt + Del</button>
+    <button id="fullscreen" type="button">全屏</button>
+  </header>
+  <div id="screen"></div>
+  <script type="module">
+    import RFB from './vnc/rfb.js'
+
+    const status = document.getElementById('status')
+    const screen = document.getElementById('screen')
+    const id = decodeURIComponent(location.hash.slice(1))
+    let rfb
+    try {
+      let result
+      if (new URLSearchParams(location.search).has('embed')) {
+        result = await new Promise((resolve, reject) => {
+          const caller = window.opener
+          if (!caller) return reject(new Error('请从云主机控制台打开 VNC。'))
+          const finish = () => {
+            window.removeEventListener('message', receive)
+            window.clearTimeout(timeout)
+            window.opener = null
+          }
+          const receive = (event) => {
+            if (event.source !== caller || event.origin !== location.origin || event.data?.type !== 'openqz:vnc:connection') return
+            const connection = event.data.connection
+            if (typeof connection?.host !== 'string' || typeof connection?.token !== 'string') return
+            finish()
+            resolve(connection)
+          }
+          const timeout = window.setTimeout(() => {
+            finish()
+            reject(new Error('等待 VNC 连接超时。'))
+          }, 8000)
+          window.addEventListener('message', receive)
+          caller.postMessage({ type: 'openqz:vnc:ready' }, location.origin)
+        })
+      } else {
+        const session = JSON.parse(localStorage.getItem('openqz.portal.session.v1') || 'null')
+        if (!id || !session?.token) throw new Error('登录已失效，请重新登录。')
+        const response = await fetch(`/api/v1/portal/instances/${encodeURIComponent(id)}/vnc`, {
+          headers: { Authorization: `Bearer ${session.token}`, Accept: 'application/json' },
+          cache: 'no-store',
+        })
+        result = await response.json()
+        if (!response.ok) throw new Error(result.error || '获取 VNC 连接失败。')
+      }
+      const url = new URL(`wss://${result.host}`)
+      if (!url.port) url.port = '6080'
+      url.pathname = '/websockify'
+      url.searchParams.set('token', result.token)
+      rfb = new RFB(screen, url.href, { credentials: { password: result.password } })
+      rfb.scaleViewport = true
+      rfb.resizeSession = true
+      rfb.addEventListener('connect', () => { status.textContent = '已连接' })
+      rfb.addEventListener('disconnect', () => { status.textContent = '连接已断开' })
+      rfb.addEventListener('securityfailure', () => { status.textContent = 'VNC 验证失败' })
+    } catch (error) {
+      status.textContent = error.message || 'VNC 连接失败'
+    }
+    document.getElementById('send-keys').addEventListener('click', () => rfb?.sendCtrlAltDel())
+    document.getElementById('fullscreen').addEventListener('click', () => screen.requestFullscreen?.())
+  </script>
+</body>
+</html>

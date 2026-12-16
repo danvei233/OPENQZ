@@ -1,0 +1,1 @@
+{"name":"plugin","routes":[{"method":"GET","path":"/info"}],"functions":["info"]}

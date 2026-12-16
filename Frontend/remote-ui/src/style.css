@@ -1,0 +1,628 @@
+@import "tailwindcss";
+:root {
+  --wall: url("./bloom.jpg");
+  font-family: "Segoe UI", Roboto, Arial, sans-serif;
+  background: #000;
+  color: white;
+  --blue: #54a2ef;
+  font-size: 16px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-font-smoothing: antialiased;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+html,
+#app,
+main {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+button {
+  cursor: pointer;
+}
+button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+/* viewport-fit=contain already excludes the cutout from the viewport.
+   Apply only any remaining insets the browser actually reports. */
+main {
+  --edge-top: env(safe-area-inset-top, 0px);
+  --edge-right: env(safe-area-inset-right, 0px);
+  --edge-left: env(safe-area-inset-left, 0px);
+  position: relative;
+  height: 100dvh;
+  padding: 0;
+}
+.sheet,
+.overview {
+  position: absolute;
+  inset: var(--edge-top) var(--edge-right) 0 var(--edge-left);
+}
+.sheet,
+.overview {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: #000;
+  scrollbar-width: none;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.blue {
+  color: var(--blue);
+}
+.notice {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 14;
+  color: white;
+  background: #17171bef;
+  border-radius: 8px;
+  padding: 8px 15px;
+  font-size: 14px;
+  pointer-events: none;
+}
+.overview {
+  background: #242526;
+}
+.overview header,
+.overview > footer,
+.homeTop,
+.settings header {
+  display: flex;
+  align-items: center;
+  min-height: 64px;
+  padding: 0 6px;
+  flex-shrink: 0;
+}
+.overview header {
+  gap: 0;
+}
+.overview header > button:not(.done) {
+  width: clamp(32px, 11vw, 52px);
+  display: grid;
+  place-items: center;
+  height: 46px;
+}
+.overview header > button:not(.done) svg {
+  width: 28px;
+  height: 30px;
+  stroke-width: 1.55;
+}
+.overview [data-slot="tabs-list"] {
+  background: #2d2e30;
+  height: 41px;
+  border-radius: 6px;
+  padding: 1px;
+}
+.overview [data-slot="tabs-trigger"] {
+  background: none;
+  color: white;
+  box-shadow: none;
+  border: none;
+  border-radius: 6px;
+  padding: 0 clamp(5px, 2vw, 12px);
+  height: 100%;
+  font-size: 14px;
+  font-weight: 400;
+}
+.overview [data-slot="tabs-trigger"][data-state="active"] {
+  background: #707070;
+}
+.overview [data-slot="button"] {
+  margin-left: auto;
+  font-weight: 400;
+  margin-right: 3vw;
+  font-size: 14px;
+  padding: 0 10px;
+}
+.overview [data-slot="button"]:hover,
+.settings [data-slot="button"]:hover {
+  background: #fff1;
+}
+.tray {
+  flex: 1;
+  background:
+    linear-gradient(#505050f9, #505050fe),
+    var(--wall) center/cover;
+  padding: 17px 13px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(44%, 220px), 1fr));
+  gap: 10px;
+  align-content: start;
+}
+.tray p {
+  color: #ccc;
+  grid-column: 1/-1;
+  margin-top: 24px;
+  text-align: center;
+}
+.thumb {
+  position: relative;
+  border: 2px solid transparent;
+  border-radius: 7px;
+  overflow: hidden;
+}
+.thumb.current {
+  border-color: var(--blue);
+}
+.thumbFace {
+  width: 100%;
+  display: block;
+  overflow: hidden;
+}
+.thumbFace > span {
+  display: block;
+  font-size: 14px;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  padding: 0 3px;
+}
+.preview {
+  width: 100%;
+  aspect-ratio: 2.08;
+  overflow: hidden;
+  border-radius: 5px;
+  container-type: inline-size;
+  pointer-events: none;
+}
+.preview > div {
+  width: 1000px;
+  height: 490px;
+  transform-origin: 0 0;
+  transform: scale(calc(100cqw / 1000px));
+}
+.closeThumb {
+  position: absolute;
+  top: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #414346;
+  background: #e5e6e9ed;
+  background-clip: padding-box;
+  border: 4px solid transparent;
+  touch-action: manipulation;
+}
+.closeThumb { right: 0; }
+.editThumb, .editCard {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  min-height:38px;
+  border:1px solid #ffffff26;
+  border-radius:7px;
+  background:#1166bb;
+  color:#fff;
+  font-size:14px;
+  font-weight:600;
+  touch-action:manipulation;
+}
+.editThumb { width:100%; margin-top:4px; }
+.editCard { width:calc(100% - 44px); }
+.editCard:hover, .editThumb:hover { background:#207bda; }
+.editCard:active, .editThumb:active { background:#0c509c; }
+.overview > footer > .aboutButton { margin-left:12px; }
+.closeThumb:hover,
+.closeThumb:active {
+  background-color: #bb3535;
+  color: white;
+}
+.fontSetting select {
+  margin-left: auto;
+  background: #333;
+  padding: 5px 10px;
+  color: white;
+}
+.notice.storage-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  width: min(92%, 450px);
+  pointer-events: auto;
+}
+.storage-error button {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+.home {
+  padding: 4px max(16px, 4%) 20px;
+  overflow: auto;
+}
+.homeTop {
+  padding: 0;
+  gap: clamp(4px, 1.6vw, 12px);
+}
+.homeTop h1 {
+  font-size: 27px;
+  font-weight: 650;
+  margin-right: auto;
+}
+.homeTop > button {
+  display:flex; align-items:center; justify-content:center; min-height:40px; min-width:36px;
+  color: var(--blue);
+}
+.category {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+}
+.collapsed {
+  transform: rotate(-90deg);
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(44%, 255px), 1fr));
+  gap: 16px;
+}
+.pc {
+  display:flex;
+  gap:6px;
+  flex-wrap:wrap;
+  position: relative;
+  min-width: 0;
+}
+.pcFace {
+  border-radius: 6px;
+  background: #162338;
+  overflow: hidden;
+  width: 100%;
+  text-align: left;
+}
+.wallpaper {
+  background: var(--wall) center/cover;
+  aspect-ratio: 1.78;
+  display: grid;
+  place-items: center;
+}
+@media (orientation: landscape) and (max-height: 480px) {
+  .homeTop { min-height: 46px; }
+  .home .category { min-height: 34px; height: 34px; }
+  .home .wallpaper { width: 100%; max-height: max(70px, calc(100dvh - 220px)); }
+  .home .pcMenu { top: auto; bottom: 44px; }
+}
+.wallpaper.offline {
+  filter: grayscale(0.65);
+  box-shadow: inset 0 0 0 200px #00183b80;
+}
+.pcName {
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  font-size: 14px;
+}
+.pcName strong {
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.pcName span {
+  font-size: 13px;
+  color: #c2c9d3;
+}
+.more {
+  display:grid;
+  place-items:center;
+  width:38px;
+  height:38px;
+  border-radius:7px;
+  background:#252a33;
+  color:#d7dfed;
+}
+.more:hover { background:#343e4d; }
+.pcFace { min-width:0; }
+.pcFace:hover, .thumbFace:hover { filter:brightness(1.12); }
+.thumbFace:focus-visible, .pcFace:focus-visible { outline-offset:-3px; }
+
+.pcMenu {
+  position: absolute;
+  right: 0;
+  top: 90%;
+  background: #2b2b2d;
+  box-shadow: 0 4px 20px #0009;
+  padding: 5px;
+  border-radius: 5px;
+  z-index: 2;
+}
+.pcMenu button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 15px;
+  width: 100%;
+}
+.pcMenu button:hover,
+.settingLine:active {
+  background: #333;
+}
+.pcMenu svg {
+  width: 18px;
+}
+.settings header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: black;
+  border-bottom: 1px solid #424242;
+  min-height: 56px;
+}
+.settings [data-slot="button"],
+.error [data-slot="button"] {
+  color: var(--blue);
+  font-size: 14px;
+  font-weight: 500;
+}
+.settings header svg {
+  width: 23px !important;
+  height: 23px !important;
+}
+.settings h1 {
+  margin: 0 auto 0 16px;
+  font-size: 19px;
+  font-weight: 500;
+}
+.formBody,
+.settings header {
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+}
+.formBody {
+  padding: 7px 16px 24px;
+}
+.formBody label:not(.settingLine) {
+  display: block;
+  font-size: 12px;
+  color: #ddd;
+  margin-bottom: 14px;
+}
+.formBody input {
+  display: block;
+  background: #333;
+  border: 0;
+  border-radius: 0;
+  height: 33px;
+  font-size: 16px;
+  color: white;
+  margin-top: 2px;
+  user-select: text;
+  box-shadow: none;
+}
+.formBody h2 {
+  margin: 13px 0 9px;
+  color: var(--blue);
+  font-weight: 650;
+  font-size: 18px;
+}
+.settingLine,
+#sessionPanel :is(.checks, .ticks, .choice) label {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  height: 43px;
+  font-size: 16px;
+  text-align: left;
+}
+.settingLine > svg {
+  width: 21px;
+}
+.settingLine > svg.lucide-check {
+  margin-left: auto;
+  color: var(--blue);
+}
+.settingLine [data-slot="switch"],
+#sessionPanel input[type="checkbox"] {
+  flex: none;
+  margin-left: auto;
+  margin-right: 7px;
+  width: 28px;
+  height: 13px;
+  background: #505050;
+  border: 0;
+}
+.settingLine [data-slot="switch"][data-state="checked"],
+#sessionPanel input[type="checkbox"]:checked {
+  background: #18334e;
+}
+.settingLine [data-slot="switch-thumb"],
+#sessionPanel input[type="checkbox"]::after {
+  width: 20px;
+  height: 20px;
+  background: #eee;
+  translate: -4px 0;
+}
+.settingLine [data-slot="switch-thumb"][data-state="checked"],
+#sessionPanel input[type="checkbox"]:checked::after {
+  background: var(--blue);
+  translate: 12px 0;
+}
+.displayChoice {
+  text-align: left;
+  width: 100%;
+  font-size: 16px;
+  padding: 4px 0;
+}
+.displayChoice span {
+  display: block;
+  color: #ccc;
+  font-size: 14px;
+  margin-top: 2px;
+}
+.scale,
+.dimensions {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.scale button {
+  background: #333;
+  flex: 1;
+  height: 40px;
+  font-size: 14px;
+}
+.scale .checked {
+  background: #174b7c;
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.error {
+  justify-content: center;
+  align-items: center;
+}
+.error > div {
+  width: min(78%, 460px);
+  margin-top: 34px;
+  font-size: 14px;
+  color: #ddd;
+  line-height: 1.2;
+}
+.error h1 {
+  font-size: 21px;
+  color: white;
+  margin-bottom: 14px;
+}
+.error p {
+  margin-bottom: 18px;
+  overflow-wrap: anywhere;
+}
+.error button {
+  display: block;
+  margin: 24px 0 0 auto;
+  padding-right: 2px;
+}
+@media (max-width: 355px) {
+  .overview [data-slot="button"] {
+    margin-right: 0;
+    padding: 6px;
+  }
+  .overview header > button:not(.done) {
+    width: 32px;
+  }
+}
+.terminalCard{background:#15172b; color:#2db580;display:grid;place-items:center}
+.soundTest{display:flex;gap:6px;align-items:center;color:var(--blue);font-size:14px;padding:5px 0}
+.sshInfo{font-size:14px;color:#aaa}
+.fullscreenMessage{bottom:10%;width:max-content;max-width:95vw;z-index:100}
+.formBody>.scale{margin:10px 0 16px}
+
+/* A fullscreen document can recover its layout height a frame before dvh.
+   Keep the remote surface and both input panels on one layout viewport. */
+main:has(.session, .linux) {
+  height: 100%;
+  background: #000;
+}
+html:fullscreen,
+html:fullscreen body,
+html:fullscreen #app,
+html:fullscreen::backdrop {
+  background-color: #000;
+  color-scheme: dark;
+}
+
+/* Keep remote frames and their fixed IME overlays in the same coordinate space. */
+@media (prefers-reduced-motion: no-preference) {
+  main > .session, main > .linux, main > .sheet, main > .overview {
+    animation: view-in 150ms ease-out;
+  }
+  .overview > .tray > *, .home .pc {
+    animation: lift-in 185ms cubic-bezier(.2,.73,.3,1) backwards;
+  }
+  .tray > :nth-child(2), .cards > :nth-child(2) { animation-delay: 24ms; }
+  .tray > :nth-child(n+3), .cards > :nth-child(n+3) { animation-delay: 44ms; }
+  .settings > .formBody {
+    animation: detail-in 195ms cubic-bezier(.2,.73,.3,1);
+  }
+  .category svg { transition: transform 145ms ease-out; }
+  .editCard, .editThumb, .pcFace, .thumbFace, .more, .homeTop > button,
+  .overview header > button, .settings header button {
+    transition: scale 110ms ease-out, background-color 120ms, filter 130ms;
+  }
+  :is(.editCard,.editThumb,.pcFace,.thumbFace,.more,.homeTop > button,
+    .overview header > button,.settings header button):active { scale: .965; }
+  .pcMenu, .linux .sheetMenu, .desktop .context, .desktop .startMenu,
+  main dialog[open] {
+    animation: pop-in 145ms cubic-bezier(.2,.73,.3,1);
+  }
+  .pcMenu { transform-origin: right top; }
+  .linux .sheetMenu, .desktop .startMenu { transform-origin: left bottom; }
+  .linux .sheetMenu.fromTop, .desktop .context { transform-origin: left top; }
+  main dialog[open]::backdrop { animation: shade-in 155ms ease-out; }
+}
+@keyframes view-in { from { opacity: .65; } }
+@keyframes lift-in { from { opacity: 0; translate: 0 10px; } }
+@keyframes detail-in { from { opacity: .4; translate: 18px 0; } }
+@keyframes pop-in { from { opacity: 0; scale: .965; } }
+@keyframes shade-in { from { opacity: 0; } }
+
+/* The protocol clients retain their native controls for initialization only. */
+body > .shell > :not(#filesBar,#filesDrop,#canvas), body > #splash,
+body > #oq-screen, .shell > #canvas { display:none!important }
+.desktop #canvas, .desktop #oq-screen, .desktop #oq-screen canvas {
+  width:100%!important;height:100%!important;outline:none;display:block;
+  padding:0!important;margin:0!important;pointer-events:none;
+}
+.desktop #oq-screen > div {overflow:hidden!important}
+.overview > footer { flex-wrap: wrap; gap: 4px; padding-block: 6px }
+.session-toggles { display: flex; flex-wrap: wrap; gap: 4px; margin-right: auto }
+.overview .session-toggles [data-slot="button"] { margin: 0; gap: 7px }
+.session-toggles button[aria-pressed="true"] { color:#7dc6ff; background:#173755 }
+/* Keep the native FreeRDP settings tree intact; the Vue editor owns these three controls. */
+#sessionPanel > summary, #sessionPanel fieldset:has([name="scale"]),
+#sessionPanel label:has(#optAudio, #optClipboard) {display:none!important}
+#sessionPanel fieldset {margin-top:13px;min-width:0}
+#sessionPanel legend {font-size:18px;font-weight:650;color:var(--blue);margin-bottom:9px}
+#sessionPanel label {display:flex;align-items:center;color:white;margin:0;cursor:pointer}
+#sessionPanel label:active {background:#ffffff14}
+#sessionPanel label:has(:disabled), #sessionPanel :disabled {opacity:.6}
+#sessionPanel input[type="checkbox"] {
+  appearance:none;order:1;display:flex;align-items:center;border-radius:10px;margin-top:0;cursor:pointer;
+}
+#sessionPanel input[type="checkbox"]::after {
+  content:'';display:block;border-radius:50%;transition:translate .15s,background .15s;
+}
+#sessionPanel .choice input {position:absolute;opacity:0;width:1px;height:1px}
+#sessionPanel .choice label:has(:checked)::after {
+  content:'';width:15px;height:8px;margin:0 5px 4px auto;
+  border:solid var(--blue);border-width:0 0 2px 2px;transform:rotate(-45deg);
+}
+#sessionPanel label:has(:focus-visible) {outline:2px solid #70c2ff}
+#sessionPanel button, #sessionPanel summary {color:var(--blue);font-size:14px;cursor:pointer;padding:6px 0}
+#sessionPanel select {border-radius:4px;background:#333;color:#fafafa;cursor:pointer}
+#sessionPanel p, #sessionPanel .fixed, #sessionPanel small, #sessionPanel a {font-size:13px;line-height:1.6;color:#b4beca;margin:7px 0;overflow-wrap:anywhere}
+#sessionPanel a {color:var(--blue)}
+#sessionPanel li[data-id] {display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 0;border-top:1px solid #ffffff1c}
+#sessionPanel .name {flex:auto;gap:10px}
+#sessionPanel .name b {font-weight:400}
+#sessionPanel li small {order:2;flex-basis:100%;margin:0}
+#sessionPanel .state {color:#86c6fe}
+#sessionPanel .arrow, #sessionPanel select {font-size:13px;padding:7px}
+#sessionPanel .none {color:#ffa89f}
+#sessionPanel [hidden] {display:none!important}
+.preview:not(.terminalCard) {background:#000}
+.session-actions {display:grid;grid-column:1/-1;gap:8px;align-content:start}
+.session-actions button,.connect-button {display:flex;align-items:center;gap:12px;padding:12px 16px;background:#2b2c2f;border-radius:8px;color:white}
+.session-actions small {color:#ccc;margin:10px}
+.formBody .connect-button {background:#1264aa;color:white;margin-top:16px;width:100%}
+#filesBar:not([hidden]),#filesDrop:not([hidden]) {position:fixed;z-index:30;background:#172331ed;color:white;display:flex;align-items:center;gap:10px;border-radius:8px;padding:14px}
+#filesBar {top:max(72px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);overflow-wrap:anywhere;box-shadow:0 4px 22px #0005}
+#filesBar .row {flex:none}
+#filesBar button {color:#70baff;padding:6px}
+#filesDrop {inset:0;justify-content:center;pointer-events:none}

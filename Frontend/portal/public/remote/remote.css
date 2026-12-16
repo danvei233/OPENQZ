@@ -1,0 +1,124 @@
+:root { color-scheme:dark; --oq-bg:#0b1018; --oq-line:#2a3646; --oq-accent:#72e4cb; --oq-bar:56px }
+body[class*="oq-"] { margin:0; background:var(--oq-bg); color:#edf4fb; font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif }
+#oq-bar,#oq-bar *,#oq-prompt *,#oq-pad * { box-sizing:border-box }
+#oq-bar { position:fixed; z-index:100010; inset:0 0 auto; display:flex; align-items:center; gap:14px; height:var(--oq-bar); padding:0 18px; background:#111925f7; border-bottom:1px solid var(--oq-line); color:#e4ecf8; font:13px system-ui,sans-serif }
+#oq-bar strong,#oq-bar div { display:flex; align-items:center; gap:7px }
+#oq-bar strong {min-width:0; font-size:15px}
+#oq-name,#oq-status {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#oq-bar i { width:16px; height:13px; border:2px solid var(--oq-accent); border-radius:3px; flex-shrink:0; position:relative }
+#oq-bar i:after {content:"";position:absolute; left:2px; bottom:-5px; width:8px; border-bottom:2px solid var(--oq-accent)}
+#oq-protocol { color:#a9bcd1; font:12px ui-monospace,monospace }
+#oq-status { color:var(--oq-accent) }
+#oq-status.failed { color:#ffa699 }
+#oq-bar div { margin-left:auto; flex-shrink:0 }
+#oq-bar button,#oq-pad button,#oq-prompt button { font:inherit; color:inherit; border:1px solid #344154; border-radius:7px; padding:7px 12px; background:#1a2535; cursor:pointer; min-height:0; width:auto; margin:0 }
+#oq-bar button:hover,#oq-pad button:active {background:#27384c}
+#oq-bar #oq-exit {color:#ffadac}
+#oq-error {position:fixed; top:calc(var(--oq-bar) + 14px); left:50%; transform:translateX(-50%); width:max-content; max-width:85vw; padding:12px 18px; border:1px solid #854e46; border-radius:10px; background:#432421; color:#ffd2ce; z-index:100011}
+#oq-screen,body.oq-ssh #terminal {position:fixed;inset:var(--oq-bar) 0 0; height:auto; overflow:hidden}
+body.oq-rdp:not(.session),body.oq-ssh:has(#oq-prompt:not([hidden])) {background:radial-gradient(ellipse at 48% 0,#153143 0,transparent 63%),var(--oq-bg); min-height:100dvh}
+.oq-rdp .shell {padding:0!important}
+.oq-rdp :is(.top,.tagline,.mascot,.hosts,#route,#lastlog,#advancedPanel,#aboutPanel,#summary,#saveBar,#splash,.connect>.field:nth-of-type(-n+2)) {display:none!important}
+.oq-rdp:not(.session) #connectForm,#oq-prompt {box-sizing:border-box;position:relative; margin: max(96px,14vh) auto 32px; background:#141e2d; width:min(440px,92vw); padding:30px; border:1px solid #33445b; border-radius:18px; box-shadow:0 20px 70px #0005; color:#edf4fb}
+.oq-rdp:not(.session) #connectForm {display:grid; grid-template-columns:1fr; gap:16px}
+.oq-rdp #connectForm>* {grid-column:1!important;min-width:0}
+.oq-rdp #connectForm .actions {display:grid;grid-template-columns:1fr;gap:6px}
+.oq-rdp #status {text-align:center;overflow-wrap:anywhere}
+.oq-ssh:has(#oq-prompt:not([hidden])) #terminal {visibility:hidden}
+.oq-ssh.oq-typing #terminal {bottom:250px}
+#oq-progress {position:fixed;inset:45% 0 auto;text-align:center;color:#c4d3e7}
+#oq-progress progress {display:block;margin:12px auto;accent-color:var(--oq-accent)}
+.oq-rdp #connectForm .field,#oq-prompt label {display:grid;gap:7px;color:#c4d3e7;font-size:14px}
+.oq-intro small,#oq-prompt small {color:var(--oq-accent);font-weight:600;letter-spacing:.12em}
+.oq-intro h2,#oq-prompt h2 {font-size:24px;line-height:1.35;margin:7px 0 14px;overflow-wrap:anywhere;color:#f4f8ff}
+.oq-intro p {color:#a9b9ce;margin:0}
+.oq-rdp #connectForm .field input,#oq-prompt input {box-sizing:border-box;border:1px solid #3a4b61;background:#0d1622;color:#edf4fb;border-radius:8px;padding:10px 12px;font:16px system-ui;width:100%}
+.oq-rdp #go,#oq-prompt button {width:100%;background:var(--oq-accent);color:#07382f;border:0;border-radius:8px;padding:11px;font-weight:650}
+#oq-prompt button {margin-top:22px}
+.oq-rdp #sessionPanel {color:#c4d3e7;background:transparent;border:0;padding:0}
+.oq-rdp #logPanel {margin:0 auto;width:min(440px,92vw)}
+.oq-rdp.session #oq-bar {top:auto;bottom:0;opacity:.35;transition:opacity .15s}
+.oq-rdp.session #oq-bar:is(:hover,:focus-within) {opacity:1}
+#oq-input,#oq-pad {position:fixed;bottom:calc(env(safe-area-inset-bottom) + 5px);left:50%;transform:translateX(-50%);border-radius:14px;z-index:100020;padding:9px;box-shadow:0 6px 50px #0008;background:#1a2535;width:min(96vw,740px);box-sizing:border-box}
+.session :is(#oq-input,#oq-pad) {bottom:calc(var(--oq-bar) + 4px)}
+#oq-input .simple-keyboard {background:transparent;padding:0}
+#oq-input .hg-button {background:#354559;color:#f7fbff;border:0;box-shadow:none;min-width:0;font:14px system-ui}
+#oq-input .hg-button:is(:active,.held) {background:var(--oq-accent);color:#091d20}
+#oq-pad {left:auto;right:6px;transform:none;width:min(320px,95vw);text-align:center;touch-action:none;user-select:none}
+#oq-track {padding:12px;height:128px;background:#101925;color:#95a9bd;border-radius:9px;margin-bottom:6px;font-size:12px;touch-action:none}
+#oq-pad button {width:47%}
+#oq-pointer {position:fixed;top:0;left:0;z-index:100019;pointer-events:none;color:white;text-shadow:0 1px 4px black;font:24px/1 system-ui}
+#oq-input:not([hidden])~#oq-pad {bottom:calc(250px + var(--oq-bar))}
+@media(max-width:760px) {
+  :root {--oq-bar:74px}
+  #oq-bar {display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:4px; padding:5px 10px}
+  #oq-bar strong {font-size:13px}
+  #oq-status {text-align:right;font-size:11px}
+  #oq-bar div {grid-column:1/-1; width:100%; gap:4px}
+  #oq-bar button {padding:7px 4px;flex:1 0 auto; font-size:12px}
+  #oq-input .hg-button {font-size:11px;padding:1px;height:36px}
+  .oq-rdp:not(.session) #connectForm,#oq-prompt {padding:22px;margin-top:105px}
+}
+/* Connection window and mobile controls. */
+#oq-splash,body.oq-wait #connectForm,body.oq-auto #connectForm,body.oq-console #connectForm,
+.oq-rdp #hotkeyToast,.oq-rdp #tbAbout,.oq-rdp #tbPin,.oq-rdp #tbQuit,.oq-rdp #tbFs,
+.oq-console #tbFiles,body.oq-wait #toolbar,body.oq-wait #oq-bar div,
+.oq-rdp:not(.session) #oq-bar div button:not(#oq-retry,#oq-exit), .oq-rdp:not(.session) #logPanel:not([open]) { display:none!important }
+body:not(.oq-rdp) #connectForm {visibility:hidden}
+body.oq-wait #oq-splash {position:fixed;inset:0;display:flex!important;align-items:center;justify-content:center;flex-direction:column;z-index:100001;background:radial-gradient(ellipse at 50% 38%,#132c3d,transparent 62%),linear-gradient(150deg,#08121e,#0c1521 70%);color:#e7eff6}
+#oq-splash .oq-monitor {display:grid;place-items:center;width:68px;height:68px;background:#143d42;border:1px solid #235859;border-radius:20px;color:var(--oq-accent);box-shadow:0 0 0 8px #4ad8bd09}
+.oq-monitor svg {width:36px;height:36px}
+#oq-splash h1 {font:600 clamp(20px,4vw,27px)/1.4 system-ui;margin:26px 0 6px;max-width:90%;overflow-wrap:anywhere;color:inherit}
+#oq-splash p,#oq-splash small {color:#b3c8db;margin:0;font-size:14px}
+#oq-splash small {font-size:12px;color:#8ca6b9;letter-spacing:.05em}
+.oq-meter {height:3px;background:#293e50;position:relative;border-radius:4px;overflow:hidden;width:min(258px,70vw);margin:22px auto 16px}
+.oq-meter:after {content:'';position:absolute;inset:0 auto 0 0;width:40%;background:linear-gradient(90deg,transparent,#72e4cb,transparent);animation:oq-meter 1.5s infinite ease-in-out}
+@keyframes oq-meter {from{transform:translateX(-100%)}to{transform:translateX(260%)}}
+#oq-text {display:flex;gap:8px;margin:0 0 8px}
+#oq-text input {flex:1;min-width:0;font:16px system-ui;border-radius:7px;background:#0e1723;color:#fff;border:1px solid #35465a;padding:6px 10px}
+#oq-text button,#oq-bar button[aria-pressed=true] {border:0;background:var(--oq-accent);color:#103029;border-radius:7px;padding:6px 12px}
+#oq-bar button,#oq-pad button,#oq-input button,.hg-button {touch-action:manipulation}
+#oq-bar button[hidden],#oq-input[hidden],#oq-pad[hidden],#oq-pointer[hidden] {display:none!important}
+.oq-rdp.session #oq-bar {opacity:1;background:#101a27;border-top:1px solid #243446;border-bottom:0}
+.oq-rdp.session #canvas {position:fixed;top:0;left:0;width:100vw!important;height:calc(100dvh - var(--oq-bar))!important;touch-action:none;outline:0}
+.oq-rdp.session, .oq-vnc {overflow:hidden;overscroll-behavior:none;user-select:none}
+#oq-screen canvas {touch-action:none}
+#oq-pad {width:162px;padding:5px;background:#142130dd;right:8px}
+#oq-track {display:none}
+#oq-pointer {font:24px/1 sans-serif;left:-3px;top:-4px;filter:drop-shadow(0 1px 2px black)}
+#oq-pad button {touch-action:none;min-height:38px}
+.oq-rdp.session #toolbar {top:6px;gap:4px;border-radius:10px;background:#101a27e8}
+.oq-rdp.session #toolbar button {background:#263646;border-radius:6px}
+#oq-bar button {min-height:34px}
+.oq-rdp:not(.session) #connectForm {background:#121e2bf7;border:1px solid #2a4155;box-shadow:0 24px 96px #01060e66}
+.oq-rdp #connectForm .actions {grid-row:5}
+.oq-rdp #connectForm #go {font-size:15px;min-height:44px}
+.oq-rdp #connectForm input:focus {outline:2px solid #72e4cb88;outline-offset:1px}
+.oq-rdp #sessionPanel summary {font-size:13px;color:#a9c1d3}
+.oq-rdp #sessionSummary {display:none}
+body.oq-wait #oq-bar {background:transparent;border:0;top:0;bottom:auto}
+@media(pointer:coarse),(max-width:900px){
+ .oq-rdp.session #tbCapture,.oq-rdp.session #tbInfo,.oq-rdp.session #tbLog,.oq-rdp.session #tbFab,.oq-rdp.session #tbGrip {display:none!important}
+ .oq-rdp.session #toolbar {top:0;left:auto;right:0;transform:none;opacity:1;pointer-events:auto;box-shadow:none}
+ .oq-rdp.session #toolbar button {padding:7px 10px}
+ .oq-rdp.session #tbReconnect {display:none}
+ .oq-console.session #toolbar {display:none!important}
+ #oq-input,#oq-pad {bottom:calc(var(--oq-bar) + 5px)}
+ .oq-vnc #oq-input,.oq-vnc #oq-pad,.oq-ssh #oq-input {bottom:5px}
+ #oq-input {max-height:calc(100dvh - var(--oq-bar) - 10px);overflow:auto}
+ #oq-input .hg-button {height:clamp(28px,7.8dvh,42px)}
+ #oq-input .hg-row {margin-bottom:4px;gap:3px}
+ #oq-input .hg-row .hg-button {margin:0}
+ #oq-bar button {padding:5px 7px;font-size:12px}
+ #oq-protocol {font-size:10px}
+ #oq-bar {padding-inline:max(10px,env(safe-area-inset-left)) max(10px,env(safe-area-inset-right))}
+}
+@media(max-height:510px) and (orientation:landscape){
+ :root {--oq-bar:44px}
+ #oq-bar {display:flex;gap:6px}
+ #oq-bar div {width:auto;margin-left:auto}
+ #oq-bar strong,#oq-status {max-width:20vw}
+ #oq-bar #oq-protocol {display:none}
+ #oq-bar div button {padding:5px 9px}
+ .oq-rdp:not(.session) #connectForm {margin-top:56px}
+}

@@ -1,0 +1,5 @@
+{
+  "name": "web-site.v1", "unique": false,
+  "description": "虚拟机建站入口、域名与 Web 反向代理。",
+  "functions": ["listSites", "applySite", "deleteSite"]
+}

@@ -1,0 +1,5 @@
+{
+  "name": "vnc.v1", "unique": false,
+  "description": "虚拟机图形会话的申请与关闭；中继方案待设计。",
+  "functions": ["openConsole", "closeConsole"]
+}

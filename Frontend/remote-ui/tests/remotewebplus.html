@@ -1,0 +1,289 @@
+<!doctype html>
+<meta charset="utf-8" />
+<style>
+  body {
+    display: flex;
+    margin: 0;
+    gap: 10px;
+    background: #181b22;
+    color: white;
+    font: 14px/1.65 sans-serif;
+  }
+  iframe {
+    border: none;
+    flex: none;
+  }
+  button {
+    padding: 10px;
+  }
+</style>
+<iframe width="360" height="752" src="./ime-device.html?desktop=1"></iframe>
+<iframe width="360" height="752" src="./ime-device.html?view=ssh"></iframe>
+<aside>
+  <button>Check RemoteWebPlus</button>
+  <div id="log"></div>
+</aside>
+<script type="module">
+  const [pc, ssh] = document.querySelectorAll('iframe')
+  const log = document.querySelector('#log')
+  const get = (frame, s) => frame.contentDocument.querySelector(s)
+  const wait = (t = 90) => new Promise((r) => setTimeout(r, t))
+  const check = (label, ok) =>
+    log.append(
+      Object.assign(document.createElement('div'), {
+        textContent: (ok ? 'PASS ' : 'FAIL ') + label,
+      }),
+    )
+  async function click(frame, s) {
+    get(frame, s).click()
+    await wait()
+  }
+  document.querySelector('button').onclick = async () => {
+    log.replaceChildren()
+    try {
+      const plane = get(pc, '.gesture-plane')
+      check('Desktop uses native pointer', plane && !get(pc, '.cursor'))
+      const rows = get(pc, '.rows')
+      const w = pc.contentWindow
+      const frame = () =>
+        new Promise((resolve) => w.requestAnimationFrame(resolve))
+      const events = []
+      const collect = (e) => {
+        if (['pointer', 'wheel'].includes(e.detail.type)) events.push(e.detail)
+      }
+      w.addEventListener('remote-input', collect)
+      const point = (
+        event,
+        n,
+        ctrl = false,
+        type = 'mouse',
+        dx = event === 'down' ? -4 : 24,
+      ) => {
+        const r = rows.querySelectorAll('.frow')[n].getBoundingClientRect()
+        plane.dispatchEvent(
+          new pc.contentWindow.PointerEvent('pointer' + event, {
+            bubbles: true,
+            cancelable: true,
+            pointerType: type,
+            pointerId: 1,
+            clientX: r.x + dx,
+            clientY: r.top + r.height / 2,
+            ctrlKey: ctrl,
+          }),
+        )
+      }
+      // First finger lifts. The next finger starts moving immediately, without
+      // a timer, and stays down until the selection is visible.
+      async function checkDrag(mode) {
+        const type = mode === 'physical' ? 'mouse' : 'touch'
+        if (mode === 'relative') {
+          point('move', 5, false, 'mouse', -4)
+          await frame()
+        }
+        events.length = 0
+        if (type === 'touch') {
+          point('down', 5, false, type)
+          point('up', 5, false, type, -4)
+        }
+        point('down', 5, false, type)
+        if (type === 'touch')
+          check(
+            mode + ' second press sends left down immediately',
+            events.map((e) => e.action).join() === 'down,up,down' &&
+              events[2].buttons === 1,
+          )
+        point('move', 1, false, type)
+        await frame()
+        check(
+          mode + ' upward marquee during drag',
+          !!rows.querySelector('.marquee') &&
+            rows.querySelectorAll('.sel').length === 5 &&
+            events.at(-1).buttons === 1 &&
+            events.at(-1).y < events.at(-2).y,
+        )
+        point('up', 1, false, type)
+        await wait()
+        check(
+          mode + ' selects 5 and releases without wheel',
+          rows.querySelectorAll('.sel').length === 5 &&
+            !rows.querySelector('.marquee') &&
+            events.at(-1).action === 'up' &&
+            events.at(-1).buttons === 0 &&
+            events.every((e) => e.type === 'pointer' && e.button === 0),
+        )
+      }
+      await checkDrag('physical')
+      await checkDrag('direct')
+      point('down', 10, true)
+      point('move', 8, true)
+      point('up', 8, true)
+      await wait()
+      check(
+        'Ctrl + reverse marquee',
+        rows.querySelectorAll('.sel').length === 8,
+      )
+      point('down', 15)
+      point('move', 18)
+      await wait()
+      point('cancel', 18)
+      await wait()
+      check(
+        'cancel restores selection',
+        rows.querySelectorAll('.sel').length === 8 &&
+          !rows.querySelector('.marquee'),
+      )
+      // A drag starting on a file name should move a file, not draw a box.
+      for (const op of ['down', 'up', 'down']) point(op, 8, false, 'touch', 23)
+      point('move', 4, false, 'touch', 54)
+      await frame()
+      check(
+        'file drag has a ghost and no box',
+        !!get(pc, '.ghost') && !rows.querySelector('.marquee'),
+      )
+      point('cancel', 4, false, 'touch')
+      check(
+        'cancel releases held button',
+        events.at(-1).action === 'up' && events.at(-1).buttons === 0,
+      )
+      events.length = 0
+      point('down', 8, false, 'touch')
+      point('move', 6, false, 'touch')
+      point('up', 6, false, 'touch')
+      check(
+        'single swipe scrolls without left drag',
+        events.some((e) => e.type === 'wheel') &&
+          !events.some((e) => e.action === 'down'),
+      )
+      await click(pc, '[aria-label="Windows · 会话切换"]')
+      await click(pc, '[aria-label="悬浮鼠标"]')
+      rows.scrollTop = 0
+      await frame()
+      await checkDrag('relative')
+      w.removeEventListener('remote-input', collect)
+      const windowsBar = get(pc, '.connection')
+      const swipe = async (el, dy) => {
+        for (const [phase, y] of [
+          ['down', 26],
+          ['move', 26 + dy],
+          ['up', 26 + dy],
+        ])
+          el.dispatchEvent(
+            new w.PointerEvent('pointer' + phase, {
+              bubbles: true,
+              cancelable: true,
+              clientX: 180,
+              clientY: y,
+              pointerId: 8,
+              pointerType: 'touch',
+            }),
+          )
+        el.dispatchEvent(
+          new w.MouseEvent('click', {
+            detail: 1,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+        await wait(210)
+      }
+      const initial = windowsBar.getBoundingClientRect()
+      for (const tool of windowsBar.querySelectorAll('.tool')) {
+        await swipe(tool, -18)
+        check(
+          'swipe on ' + tool.ariaLabel + ' folds without activating',
+          !!windowsBar.querySelector('.handle') &&
+            !get(pc, '.overview') &&
+            !get(pc, '.keyboard') &&
+            get(pc, '.tool').ariaLabel === '放大',
+        )
+        check(
+          'folded toolbar passes side touches through',
+          pc.contentDocument.elementFromPoint(
+            initial.left + 12,
+            initial.top + 18,
+          ) === plane,
+        )
+        if (tool.classList.contains('grip'))
+          await swipe(windowsBar.querySelector('.handle'), 24)
+        else await click(pc, '.handle')
+        check(
+          'restores same position',
+          !windowsBar.querySelector('.handle') &&
+            Math.abs(initial.left - windowsBar.getBoundingClientRect().left) < 1,
+        )
+      }
+      await click(pc, '[aria-label="Windows · 会话切换"]')
+      check('Session Edit', get(pc, '.editThumb').textContent.includes('编辑'))
+      await click(pc, '[aria-label=主页]')
+      check(
+        'Devices edit labels',
+        pc.contentDocument.querySelectorAll('.editCard').length >= 3,
+      )
+      await click(pc, '.homeTop .aboutButton')
+      check(
+        'About dialog',
+        get(pc, 'dialog[open]').textContent.includes('RemoteWebPlus'),
+      )
+      await click(pc, 'dialog[open] button')
+      const pane = get(ssh, '.pane')
+      const size = () =>
+        parseFloat(
+          ssh.contentWindow.getComputedStyle(get(ssh, '.xterm-rows')).fontSize,
+        )
+      const font = size()
+      for (const move of [-100, 100]) {
+        const event = new ssh.contentWindow.WheelEvent('wheel', {
+          ctrlKey: true,
+          deltaY: move,
+          bubbles: true,
+          cancelable: true,
+        })
+        pane.dispatchEvent(event)
+        await wait(300)
+        check(
+          'Ctrl wheel ' + move + ' font ' + size(),
+          event.defaultPrevented &&
+            (move < 0 ? size() > font : size() === font),
+        )
+      }
+      const rail = get(ssh, '.rail')
+      rail.scrollLeft = 72
+      const bar = get(ssh, '.tools')
+      const top = () => bar.getBoundingClientRect().top
+      await click(ssh, '[aria-label=打开键盘]')
+      ssh.height = '454'
+      await wait(350)
+      const a = top()
+      await click(ssh, '[aria-label=扩展按键]')
+      ssh.height = '752'
+      await wait(280)
+      const b = top()
+      check(
+        'SSH native to pad ' + a + ' → ' + b,
+        b > a && b < 510 && get(ssh, '.tools') === bar,
+      )
+      get(ssh, '.fold').click()
+      // Seek the actual animation rather than relying on the host refresh rate.
+      await Promise.resolve()
+      const slide = bar.parentElement.getAnimations()[0]
+      slide.pause()
+      slide.currentTime = slide.effect.getTiming().duration / 2
+      const c = top()
+      slide.finish()
+      await wait(180)
+      check(
+        'SSH slides down ' + b + ' → ' + c + ' → ' + top(),
+        c > b &&
+          c < top() &&
+          Math.abs(bar.getBoundingClientRect().bottom - 752) < 1,
+      )
+      check(
+        'SSH retained rail',
+        rail === get(ssh, '.rail') && rail.scrollLeft > 60,
+      )
+    } catch (e) {
+      check(e.stack, false)
+    }
+    log.dataset.done = 'yes'
+  }
+</script>

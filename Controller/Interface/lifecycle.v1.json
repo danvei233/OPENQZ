@@ -1,0 +1,5 @@
+{
+  "name": "lifecycle.v1", "unique": false,
+  "description": "虚拟机列表、状态、配置、生命周期与容量。",
+  "functions": ["listInstances", "getInstance", "updateInstance", "powerInstance", "reinstallInstance", "setGuestPassword", "getCapacity"]
+}

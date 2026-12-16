@@ -1,0 +1,5 @@
+{
+  "name": "snapshot.v1", "unique": false,
+  "description": "虚拟机快照。",
+  "functions": ["listSnapshots", "createSnapshot", "restoreSnapshot", "deleteSnapshot"]
+}

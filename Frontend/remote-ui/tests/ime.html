@@ -1,0 +1,475 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body {
+        margin: 0;
+        display: flex;
+        gap: 12px;
+        background: #53565e;
+        font: 15px/1.7 sans-serif;
+        color: white;
+      }
+      iframe {
+        border: 0;
+        flex-shrink: 0;
+      }
+      button {
+        padding: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe src="./ime-device.html?view=ssh" width="360" height="792"></iframe>
+    <iframe
+      src="./ime-device.html?imeDebug=1&windowed=1"
+      width="360"
+      height="680"
+    ></iframe>
+    <aside>
+      <button id="run">Replay mobile keyboard</button>
+      <div id="log"></div>
+    </aside>
+    <script type="module">
+      const [ssh, win] = document.querySelectorAll("iframe");
+      const log = document.getElementById("log");
+      function check(name, ok) {
+        log.append(
+          Object.assign(document.createElement("div"), {
+            textContent: (ok ? "PASS " : "FAIL ") + name,
+          }),
+        );
+      }
+      function el(frame, s) {
+        return frame.contentDocument.querySelector(s);
+      }
+      const sleep = (n = 40) => new Promise((r) => setTimeout(r, n));
+      // Wait for the embedded browser to deliver the resize before timing
+      // the app's response. The host may defer an iframe resize until paint.
+      function resizeHost(frame, height) {
+        return new Promise((resolve, reject) => {
+          const w = frame.contentWindow;
+          const timer = setTimeout(
+            () => reject(new Error("No host resize to " + height)),
+            2400,
+          );
+          const resized = () => {
+            if (w.innerHeight !== height) return;
+            w.removeEventListener("resize", resized);
+            clearTimeout(timer);
+            resolve();
+          };
+          w.addEventListener("resize", resized);
+          frame.height = String(height);
+        });
+      }
+      const rect = (f, s) => el(f, s).getBoundingClientRect();
+      const keyboard = (f, top) => f.contentWindow.simulateKeyboard(top);
+      const tap = (type, id, x, y) =>
+        el(ssh, ".pane").dispatchEvent(
+          new ssh.contentWindow.PointerEvent("pointer" + type, {
+            pointerType: "touch",
+            pointerId: id,
+            clientX: x,
+            clientY: y,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      document.getElementById("run").onclick = async () => {
+        log.textContent = "";
+        delete log.dataset.done;
+        try {
+          win.contentWindow.setImmersive(false);
+          win.height = '680';
+          await sleep(250);
+          win.contentWindow.setImmersive(true);
+          await resizeHost(win,752);
+          await sleep(350);
+          const fitted = rect(win, '.surface > div');
+          check("Auto display fills 752 after entering fullscreen at 680",
+            Math.abs(fitted.top)<1 && Math.abs(fitted.bottom-752)<1);
+          const autoHeight = el(win, '.surface > div').style.height;
+          const toolbarY = rect(win, '.connection').top;
+          el(win, '[aria-label="键盘"]').click();
+          await sleep(60);
+          await resizeHost(win,454);
+          await sleep(260);
+          check("454 toolbar flush with native IME",Math.abs(rect(win,'.strip').bottom-454)<1);
+          check("No toolbar jump or display resize while typing",
+            Math.abs(rect(win,'.connection').top-toolbarY)<1 && el(win,'.surface > div').style.height===autoHeight);
+          // Retain a frame-by-frame trace of the desktop itself, not just the strip.
+          const desktopTop = () => rect(win,'.surface > div').top;
+          const original = desktopTop();
+          const trace = [original];
+          const keySizes = [];
+          function measureKey(){
+            const key=el(win,'.pad button');
+            if(key) keySizes.push(key.getBoundingClientRect().height);
+          }
+          let sampling = true;
+          function sample() {
+            trace.push(desktopTop());
+            measureKey();
+            if (sampling) win.contentWindow.requestAnimationFrame(sample);
+          }
+          sample();
+          for (const [key, height, edge] of [['123',752,510],['ABC',454,454]]) {
+            el(win,'[aria-label="'+key+'"]').click();
+            await sleep(60);
+            measureKey();
+            await resizeHost(win,height);
+            measureKey();
+            await sleep(380);
+            measureKey();
+            check(key + ' reaches correct strip position '+edge, Math.abs(rect(win,'.strip').bottom-edge)<1);
+          }
+          sampling = false;
+          check('Fixed pad key height '+Math.min(...keySizes)+' to '+Math.max(...keySizes),
+            keySizes.length>2 && Math.max(...keySizes)-Math.min(...keySizes)<1);
+          check('Desktop Y stable through native layout swaps ('+ Math.min(...trace)+' to '+Math.max(...trace)+')',
+            trace.every(y=>Math.abs(y-original)<1));
+          await resizeHost(win,752);
+          await sleep(850);
+          check("Desktop returns to top and bottom after dismissing IME",
+            !el(win,'.keyboard') && Math.abs(rect(win,'.surface > div').top)<1 && Math.abs(rect(win,'.surface > div').bottom-752)<1);
+          win.contentWindow.setImmersive(false);
+          await sleep();
+          for (const frame of [win, ssh]) {
+            frame.contentWindow.setImmersive(true);
+            frame.height = "792";
+          }
+          await sleep(250);
+          check("No second cutout inset on Windows", rect(win, ".connection").top === 5);
+          check("No second cutout inset on SSH", rect(ssh, ".top").top === 0);
+          for (const frame of [win,ssh]) el(frame,"main").style.setProperty("--edge-top","28px");
+          check("Reported safe area still protects Windows and SSH controls",
+            rect(win,".connection").top===33 && rect(ssh,".top").top===28);
+          for (const frame of [win,ssh]) el(frame,"main").style.removeProperty("--edge-top");
+          check(
+            "Tab visible and more keys offscreen",
+            rect(ssh, "[aria-label=Tab]").right < 310 &&
+              el(ssh, ".rail").scrollWidth > el(ssh, ".rail").clientWidth,
+          );
+          await sleep(200);
+          const before = rect(ssh, ".xterm-rows > div").height;
+          tap("down", 1, 100, 100);
+          tap("down", 2, 180, 100);
+          tap("move", 2, 220, 100);
+          tap("up", 2, 220, 100);
+          tap("up", 1, 100, 100);
+          await sleep(850);
+          check(
+            "Pinch scales terminal " + before + " to " + rect(ssh, ".xterm-rows > div").height,
+            rect(ssh, ".xterm-rows > div").height > before,
+          );
+          check("Pinch does not open IME", !el(ssh, ".keyboard"));
+          tap("down", 1, 100, 100);
+          tap("down", 2, 220, 100);
+          tap("move", 2, 180, 100);
+          tap("up", 2, 180, 100);
+          tap("up", 1, 100, 100);
+          await sleep(700);
+          tap("down", 1, 80, 180);
+          tap("up", 1, 80, 180);
+          el(win, '[aria-label="键盘"]').click();
+          await sleep();
+          keyboard(ssh, 494);
+          keyboard(win, 494);
+          await sleep(520);
+          check(
+            "Windows strip at keyboard top",
+            Math.abs(rect(win, ".strip").bottom - 494) < 1,
+          );
+          check(
+            "SSH strip at keyboard top",
+            Math.abs(rect(ssh, ".tools").bottom - 494) < 1,
+          );
+          for (const [f, bar] of [
+            [win, ".strip"],
+            [ssh, ".tools"],
+          ]) {
+            check(
+              bar + " preserves native resize during fullscreen input",
+              !f.contentWindow.navigator.virtualKeyboard.overlaysContent,
+            );
+            f.contentWindow.simulateKeyboard(494, 40);
+            await sleep(150);
+            check(
+              bar + " uses actual keyboard top",
+              Math.abs(rect(f, bar).bottom - 454) < 1,
+            );
+          }
+          const input = el(ssh, "textarea[data-ime]");
+          el(ssh, "[aria-label=Tab]").click();
+          input.blur();
+          keyboard(ssh, 0);
+          await sleep(60);
+          tap("down", 1, 80, 180);
+          tap("up", 1, 80, 180);
+          await sleep(100);
+          keyboard(ssh, 494);
+          await sleep(440);
+          check(
+            "Refocus cancels stale dismissal",
+            input === el(ssh, "textarea[data-ime]") &&
+              input === ssh.contentDocument.activeElement,
+          );
+          el(ssh, ".add").click();
+          await sleep(400);
+          check(
+            "New terminal keeps keyboard",
+            input === el(ssh, "textarea[data-ime]") &&
+              input === ssh.contentDocument.activeElement,
+          );
+          el(ssh, ".tabs button").click();
+          await sleep(160);
+          check(
+            "Tab switch keeps keyboard",
+            input === el(ssh, "textarea[data-ime]") &&
+              input === ssh.contentDocument.activeElement,
+          );
+          el(ssh, ".tabs").click();
+          await sleep(100);
+          check(
+            "Fullscreen clears shortcuts",
+            rect(ssh, ".temporary-fullscreen").bottom <
+              rect(ssh, ".tools").top &&
+              !el(ssh, ".temporary-fullscreen").inert,
+          );
+          keyboard(win, 0);
+          keyboard(ssh, 0);
+          await sleep(600);
+          check(
+            "Real dismissal resets both keyboards",
+            !el(ssh, ".keyboard") && !el(win, ".keyboard"),
+          );
+          check(
+            "Both sessions release overlay when IME closes",
+            [win, ssh].every(
+              (f) => !f.contentWindow.navigator.virtualKeyboard.overlaysContent,
+            ),
+          );
+          // A floating IME and a hardware keyboard do not occupy the bottom edge.
+          for (const [f, trigger, bar, key, header, name] of [
+            [
+              win,
+              '[aria-label="键盘"]',
+              ".strip",
+              '[aria-label="Ctrl"]',
+              ".connection",
+              "Windows",
+            ],
+            [
+              ssh,
+              '[aria-label="打开键盘"]',
+              ".tools",
+              '[aria-label="Tab"]',
+              ".top",
+              "SSH",
+            ],
+          ]) {
+            el(f, trigger).click();
+            await sleep();
+            el(f, "#mock").style.cssText =
+              "position:absolute;inset:360px 0 150px 150px;background:#222;color:#fff;z-index:100";
+            await sleep(720);
+            const box = rect(f, bar);
+            const button = el(f, bar + " " + key);
+            const b = button.getBoundingClientRect();
+            const hit = f.contentDocument.elementFromPoint(
+              b.left + b.width / 2,
+              b.top + b.height / 2,
+            );
+            check(
+              name + " unresized floating IME: shortcuts stay at bottom",
+              box.top >= rect(f, header).bottom - 1 &&
+                Math.abs(box.bottom - 792) < 1 &&
+                button.contains(hit),
+            );
+            const probe = el(f, ".insetProbe");
+            probe.style.cssText = "top:494px;width:360px;height:298px";
+            // Allow a rendering opportunity for ResizeObserver in the frame.
+            const start = performance.now();
+            while (
+              Math.abs(rect(f, bar).bottom - 494) >= 1 &&
+              performance.now() - start < 2400
+            )
+              await sleep(50);
+            const bottom = rect(f, bar).bottom;
+            const ok = Math.abs(bottom - 494) < 1;
+            check(
+              name +
+                " CSS inset restores bottom docking" +
+                (ok
+                  ? ""
+                  : " inset=" +
+                    probe.offsetHeight +
+                    " bottom=" +
+                    bottom +
+                    " panel=" +
+                    el(f, ".keyboard")?.outerHTML.slice(0, 105)),
+              ok,
+            );
+            keyboard(f, 494);
+            probe.style.height = "0px";
+            await sleep(150);
+            check(
+              name + " late geometry stays docked",
+              Math.abs(rect(f, bar).bottom - 494) < 1,
+            );
+            keyboard(f, 0);
+            await sleep(450);
+            check(name + " clears after hide", !el(f, ".keyboard"));
+            el(f, trigger).click();
+            await sleep();
+            await resizeHost(f, 494);
+            await sleep(300);
+            check(
+              name + " fullscreen resize with no keyboard rectangle",
+              Math.abs(rect(f, bar).bottom - 494) < 1 &&
+                !!el(f, ".keyboard.native"),
+            );
+            await resizeHost(f, 792);
+            await sleep(400);
+            check(
+              name + " resize dismissal clears the input",
+              !el(f, ".keyboard"),
+            );
+          }
+          for (const [frame, trigger, bar, name] of [
+            [win, '[aria-label="键盘"]', ".strip", "Windows"],
+            [ssh, '[aria-label="打开键盘"]', ".tools", "SSH"],
+          ]) {
+            check(
+              name + " keeps native fullscreen resize",
+              el(frame, "meta[name=viewport]").content.includes(
+                "interactive-widget=resizes-content",
+              ),
+            );
+            el(frame, trigger).click();
+            await sleep(100);
+            const vv = frame.contentWindow.visualViewport;
+            Object.defineProperty(vv, "height", {
+              configurable: true,
+              value: 494,
+            });
+            const probe = el(frame, ".insetProbe");
+            probe.style.height = "338px";
+            vv.dispatchEvent(new frame.contentWindow.Event("resize"));
+            await sleep(400);
+            check(
+              name + " visual viewport corrects inflated 338px inset",
+              Math.abs(rect(frame, bar).bottom - 494) < 1 &&
+                rect(frame, "main").height === 792,
+            );
+            check(
+              name + " diagnostics opt-in",
+              frame === win
+                ? el(frame, ".imeDebug")?.textContent.includes("栏底 494") &&
+                    rect(frame, ".layoutEdge").bottom === 792
+                : !el(frame, ".imeDebug"),
+            );
+            probe.style.height = "0px";
+            delete vv.height;
+            vv.dispatchEvent(new frame.contentWindow.Event("resize"));
+            await sleep(450);
+          }
+          for (const [frame, trigger, bar, name] of [
+            [win, '[aria-label="键盘"]', ".strip", "Windows"],
+            [ssh, '[aria-label="打开键盘"]', ".tools", "SSH"],
+          ]) {
+            el(frame,trigger).click();
+            await sleep(60);
+            for (const h of [494,460,494]) {
+              await resizeHost(frame,h);
+              await sleep(100);
+              check(name+" native layout bottom "+h, Math.abs(rect(frame,bar).bottom-h)<1);
+            }
+            await resizeHost(frame,792);
+            await sleep(450);
+            check(name+" closes after layout recovers",!el(frame,".keyboard"));
+          }
+          // Shorten the session independently of the window to simulate a stale
+          // container height. The input controls must follow the viewport.
+          for (const [frame,trigger,bar,session,name] of [
+            [win,'[aria-label="键盘"]',".strip",".session","Windows"],
+            [ssh,'[aria-label="打开键盘"]',".tools",".linux","SSH"],
+          ]) {
+            el(frame,trigger).click();
+            await sleep(60);
+            await resizeHost(frame,494);
+            const parent = el(frame,session);
+            parent.style.bottom="40px";
+            await sleep(150);
+            check(name+" 454 container in 494 viewport",Math.abs(rect(frame,bar).bottom-494)<1 && Math.abs(rect(frame,session).bottom-454)<1);
+            parent.style.removeProperty("bottom");
+            await resizeHost(frame,792);
+            await sleep(430);
+          }
+          // Non-fullscreen Android Chrome with its address bar, resizing
+          // the iframe itself. No VirtualKeyboard geometry is available.
+          for (const frame of [win, ssh]) {
+            frame.contentWindow.setImmersive(false);
+            frame.height = "696";
+          }
+          await sleep(400);
+          for (const [frame, trigger, bar, name] of [
+            [win, '[aria-label="键盘"]', ".strip", "Windows"],
+            [ssh, '[aria-label="打开键盘"]', ".tools", "SSH"],
+          ]) {
+            el(frame, trigger).click();
+            check(
+              name + " restores normal tab viewport policy",
+              el(frame, "meta[name=viewport]").content.includes(
+                "interactive-widget=resizes-content",
+              ),
+            );
+            await sleep(480);
+            check(
+              name + " no simulated letters during slow IME open",
+              !el(frame, ".qwerty") && rect(frame, ".keyboard").height < 60,
+            );
+            await resizeHost(frame, 398);
+            await sleep(360);
+            check(
+              name + " non-fullscreen toolbar at bottom",
+              Math.abs(rect(frame, bar).bottom - 398) < 1 &&
+                rect(frame, "textarea[data-ime]").bottom < 60 &&
+                !!el(frame, ".keyboard.native"),
+            );
+            if (frame === win) {
+              el(frame, '[aria-label="123"]').click();
+              await resizeHost(frame, 696);
+              await sleep(360);
+              check(
+                "Windows explicit function keys survive system IME hide",
+                !!el(frame, ".extended") && !!el(frame, "[aria-label=ABC]"),
+              );
+              el(frame, "[aria-label=ABC]").click();
+              await sleep(50);
+              await resizeHost(frame, 398);
+              await sleep(360);
+              check(
+                "ABC returns to native input only",
+                !!el(frame, ".keyboard.native") &&
+                  !el(frame, ".extended,.qwerty") &&
+                  Math.abs(rect(frame, bar).bottom - 398) < 1,
+              );
+            }
+            await resizeHost(frame, 696);
+            await sleep(320);
+            check(
+              name + " native hide restores controls without blur or refocus",
+              !el(frame, ".keyboard,textarea[data-ime],.qwerty") &&
+                !!el(frame, trigger),
+            );
+          }
+        } catch (e) {
+          check(String(e), false);
+        } finally { log.dataset.done = "yes" }
+      };
+    </script>
+  </body>
+</html>

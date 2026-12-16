@@ -1,0 +1,99 @@
+package hyperv
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestSitesShareListenersAndRoutePerRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var gateway webGateway
+	ports := func() uint16 {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		return uint16(l.Addr().(*net.TCPAddr).Port)
+	}
+	a := webForward{HostPort: ports(), HTTPSHostPort: ports(), ID: 1, InstanceID: 100, Domain: "one.test"}
+	b := a
+	b.ID = 2
+	b.InstanceID = 200
+	b.Domain = "two.test"
+	for _, row := range []webForward{a, b} {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS == nil && (r.Header.Get("X-Forwarded-For") != "127.0.0.1" || r.Header.Get("X-Real-IP") != "127.0.0.1" || r.Header.Get("X-Forwarded-Host") != r.Host || r.Header.Get("X-Forwarded-Proto") != "http") {
+				t.Error(r.Header)
+			}
+			_, _ = fmt.Fprintf(w, "%s %s %s", row.Domain, r.Host, r.URL.RequestURI())
+		})
+		plain := httptest.NewServer(handler)
+		defer plain.Close()
+		secure := httptest.NewTLSServer(handler)
+		defer secure.Close()
+		if err := gateway.publish(ctx, row, uint16(plain.Listener.Addr().(*net.TCPAddr).Port), uint16(secure.Listener.Addr().(*net.TCPAddr).Port)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := a
+	alias.ID = 3
+	if gateway.publish(ctx, alias, 1, 2) == nil {
+		t.Fatal("duplicate domain accepted")
+	}
+	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	request := func(name string, status int) {
+		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/a?x=1", a.HostPort), nil)
+		req.Host = name + ":80"
+		req.Header.Set("X-Forwarded-For", "spoof")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		if res.StatusCode != status || status == 200 && string(raw) != webDomain(name)+" "+req.Host+" /a?x=1" {
+			t.Fatalf("%d %s", res.StatusCode, raw)
+		}
+	}
+	request("OnE.test", 200)
+	request("two.test", 200)
+	request("unknown.test", 421)
+	for _, name := range []string{"one.test", "two.test", "other.test"} {
+		tlsClient := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: name}}}
+		req, _ := http.NewRequest("GET", fmt.Sprintf("https://127.0.0.1:%d/tls", a.HTTPSHostPort), nil)
+		req.Host = name
+		res, err := tlsClient.Do(req)
+		if name == "other.test" {
+			if err == nil {
+				t.Fatal("unknown SNI accepted")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		tlsClient.CloseIdleConnections()
+		if string(raw) != name+" "+name+" /tls" {
+			t.Fatal(string(raw))
+		}
+	}
+	gateway.remove(a)
+	request("one.test", 421)
+	request("two.test", 200)
+	gateway.remove(b)
+	if len(gateway.ports) != 0 {
+		t.Fatal("listener leak")
+	}
+}

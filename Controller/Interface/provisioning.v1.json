@@ -1,0 +1,6 @@
+{
+  "name": "provisioning.v1",
+  "unique": false,
+  "description": "独立的虚拟机创建、删除能力。",
+  "functions": ["createInstance", "deleteInstance"]
+}

@@ -1,0 +1,21 @@
+# Put this file and its credentials in a directory writable only by
+# root on Linux, or Administrators and SYSTEM on Windows.
+transport = "auto"
+control_port = 47123
+# Optional rescue forwarding (one port number enables both TCP and UDP).
+# rescue_port = 47124
+# rescue_ports = [3389, 80, 443]
+# 或由宿主机按映射列表选择来宾端口（二选一）
+# rescue_all_ports = true
+peer_ca = "peer-ca.pem"
+certificate = "guest.pem"
+private_key = "guest-key.pem"
+host_name = "openqz-host.test"
+# SHA-256 of the host leaf certificate in DER form, 64 hex digits.
+host_cert_sha256 = ""
+# Enable only for guests whose paired controller grants these privileges.
+allow_exec = true
+allow_terminal = true
+# file_root = "/var/lib/openqz-guest/files"
+# file_port = 47125
+# release_public_key = "release-ed25519.pem"

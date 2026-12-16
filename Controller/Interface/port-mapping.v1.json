@@ -1,0 +1,5 @@
+{
+  "name": "port-mapping.v1", "unique": false,
+  "description": "共享公网接口上的端口映射。",
+  "functions": ["listMappings", "applyMapping", "deleteMapping"]
+}

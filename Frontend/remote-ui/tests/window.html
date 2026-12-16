@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body {
+        margin: 0;
+        background: #555;
+        color: white;
+        display: flex;
+        gap: 8px;
+      }
+      iframe {
+        border: 0;
+        flex-shrink: 0;
+      }
+      button {
+        padding: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe width="360" height="752" allow="fullscreen"></iframe>
+    <aside>
+      <button>Resize</button>
+      <pre></pre>
+    </aside>
+    <script type="module">
+      const host = document.querySelector('iframe')
+      const label = document.querySelector('pre')
+      host.contentWindow.addEventListener('remote-input', report)
+      function report(e) {
+        if (e.detail.type === 'display')
+          label.textContent += JSON.stringify(e.detail, null, 1) + '\n'
+      }
+      host.onload = () =>
+        host.contentWindow.addEventListener('remote-input', report)
+      document.addEventListener('fullscreenchange', () => {
+        label.textContent +=
+          'fullscreen ' + Boolean(document.fullscreenElement) + '\n'
+      })
+      host.src = location.search ? '../' + location.search : '../'
+      document.querySelector('button').onclick = () => {
+        host.width = host.width === '360' ? '480' : '360'
+        host.height = host.height === '752' ? '535' : '752'
+      }
+    </script>
+  </body>
+</html>

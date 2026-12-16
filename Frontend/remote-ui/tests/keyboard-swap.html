@@ -1,0 +1,170 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body {
+        margin: 0;
+        display: flex;
+        gap: 16px;
+        background: #333;
+        color: white;
+        font: 15px/1.6 system-ui;
+      }
+      iframe {
+        border: 0;
+        flex-shrink: 0;
+      }
+      button {
+        padding: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe src="./ime-device.html" width="360" height="792"></iframe>
+    <aside>
+      <button id="run">Replay keyboard swap</button>
+      <div id="log"></div>
+    </aside>
+    <script type="module">
+      const f = document.querySelector('iframe')
+      const w = f.contentWindow
+      const el = (s) => f.contentDocument.querySelector(s)
+      const log = document.getElementById('log')
+      const check = (text, ok) =>
+        log.append(
+          Object.assign(document.createElement('div'), {
+            textContent: (ok ? 'PASS ' : 'FAIL ') + text,
+          }),
+        )
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const edge = () => Math.round(el('.strip').getBoundingClientRect().bottom)
+      const tap = (s) => el('[aria-label="' + s + '"]').click()
+      function report(y) {
+        const v = w.visualViewport
+        Object.defineProperty(v, 'height', {
+          configurable: true,
+          value: y === 792 ? w.innerHeight : y,
+        })
+        v.dispatchEvent(new w.Event('resize'))
+        const mock = el('#mock')
+        mock.style.cssText =
+          y === 792
+            ? 'display:none'
+            : 'position:absolute;inset:' +
+              y +
+              'px 0 0;background:#222;color:white;text-align:center;z-index:100'
+        mock.textContent = 'IME'
+      }
+      async function layout(h, y) {
+        f.height = '' + h
+        const stop = performance.now() + 2500
+        while (w.innerHeight !== h && performance.now() < stop) await wait(20)
+        if (w.innerHeight !== h) throw Error('No host resize')
+        report(y)
+        await wait(300)
+      }
+      async function trace(key, events) {
+        const pos = [edge()]
+        const push = () => {
+          const y = edge()
+          if (y !== pos.at(-1)) pos.push(y)
+        }
+        const dir = key === '123' ? 1 : -1
+        let done = false
+        function track() {
+          if (done) return
+          push()
+          w.requestAnimationFrame(track)
+        }
+        tap(key)
+        await wait(0)
+        push()
+        w.requestAnimationFrame(track)
+        check(
+          key + ' changes focus on click',
+          (el('textarea[data-ime]') === f.contentDocument.activeElement) ===
+            (key === 'ABC'),
+        )
+        for (const [delay, y] of events) {
+          await wait(delay)
+          report(y)
+          push()
+        }
+        await wait(450)
+        done = true
+        push()
+        check(
+          key + ' one direction ' + pos.join('/'),
+          pos.every(
+            (y, i) =>
+              y >= 493 && y <= 551 && (!i || (y - pos[i - 1]) * dir >= -1),
+          ) && Math.abs(pos.at(-1) - (dir === 1 ? 550 : 494)) <= 1,
+        )
+      }
+      document.getElementById('run').onclick = async () => {
+        log.replaceChildren()
+        try {
+          tap('键盘')
+          await wait(80)
+          await layout(736, 494)
+          const strip = el('.strip')
+          strip.scrollLeft = strip.scrollWidth
+          const left = strip.scrollLeft
+          check('initial dock', edge() === 494)
+          await trace('123', [
+            [38, 580],
+            [38, 665],
+            [40, 745],
+            [42, 792],
+          ])
+          check(
+            'pad covers current layout',
+            Math.abs(el('.extended').getBoundingClientRect().bottom - 736) < 1,
+          )
+          await layout(792, 792)
+          check(
+            'host restores without moving strip',
+            edge() === 550 &&
+              Math.abs(el('.extended').getBoundingClientRect().bottom - 792) <
+                1,
+          )
+          await trace('ABC', [
+            [32, 734],
+            [38, 620],
+            [20, 655],
+            [37, 540],
+            [32, 494],
+          ])
+          check(
+            'no horizontal reset',
+            strip === el('.strip') && Math.abs(strip.scrollLeft - left) <= 1,
+          )
+          check(
+            'native input only',
+            !el('.extended') && !!el('.keyboard.native'),
+          )
+          await trace('123', [[10, 792]])
+          await trace('ABC', [[550, 494]])
+          tap('123')
+          await wait(50)
+          report(610)
+          tap('ABC')
+          report(494)
+          await wait(450)
+          check(
+            'rapid reverse',
+            edge() === 494 &&
+              !el('.extended') &&
+              el('textarea[data-ime]') === f.contentDocument.activeElement,
+          )
+          report(792)
+          await wait(500)
+          check('dismiss after swap', !el('.keyboard'))
+        } catch (e) {
+          check(String(e), false)
+        } finally { log.dataset.done = "yes" }
+      }
+    </script>
+  </body>
+</html>

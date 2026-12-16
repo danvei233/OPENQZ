@@ -1,0 +1,12 @@
+{
+  "name": "guest-service.v1",
+  "unique": true,
+  "description": "GuestService 独立插件契约：来宾状态、授权执行、交互终端、文件和 Agent 维护。",
+  "functions": [
+    "getStatus", "readStatusEvents", "run", "getProcess", "readOutput", "cancelProcess",
+    "listProcesses", "openTerminal", "readTerminal", "writeTerminal", "resizeTerminal", "closeTerminal",
+    "openUpload", "writeUpload", "commitUpload", "uploadStatus", "closeUpload",
+    "openDownload", "readDownload", "closeDownload", "statFile", "listFiles", "changeFile", "checksumFile",
+    "restartAgent", "updateAgent", "getUpdateStatus", "openForward", "getForward", "closeForward"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "hostId": 101,
+  "instances": [
+    {
+      "id": 1001,
+      "vmId": "2fc91a12-2c45-47ad-8260-f76b4d3df34f",
+      "guestOs": "windows",
+      "disks": [
+        {"id": 2001, "role": "system", "controller": "IDE", "number": 0, "location": 0},
+        {"id": 2002, "role": "data", "controller": "SCSI", "number": 0, "location": 0}
+      ],
+      "nics": [
+        {"id": 3001, "mac": "00155D000001", "switch": "nat", "role": "nat", "natPool": "192.168.9.0/24"},
+        {"id": 3002, "mac": "00155D000002", "switch": "lan", "role": "vpc"}
+      ]
+    }
+  ],
+  "mediaRoots": ["C:\\OpenQZ\\media"],
+  "mediaIds": {"C:\\OpenQZ\\media\\linux.iso": 4001},
+  "secretRoot": "C:\\OpenQZ\\secrets",
+  "backupRoot": "D:\\OpenQZ\\backups",
+  "rescueIp": "192.168.9.254",
+  "limits": {"instances": 40, "cpu": 80, "memoryBytes": 268435456000}
+}
+

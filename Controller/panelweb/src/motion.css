@@ -1,0 +1,57 @@
+:root {
+  --motion-fast: 140ms;
+  --motion-panel: 220ms;
+  --motion-page: 260ms;
+  --motion-ease: cubic-bezier(.2,.78,.26,1);
+}
+
+main { view-transition-name: openice-main; }
+::view-transition-group(openice-main) {
+  animation: none;
+  overflow: clip;
+}
+::view-transition { pointer-events: none; }
+::view-transition-old(root) { display: none; }
+::view-transition-new(root) { animation: none; }
+::view-transition-old(openice-main) { animation: content-out var(--motion-fast) ease both; }
+::view-transition-new(openice-main) { animation: content-in var(--motion-page) var(--motion-ease) both; }
+
+@keyframes content-out { to { opacity: 0; transform: translateY(-3px); } }
+@keyframes content-in { from { opacity: 0; transform: translateY(7px); } }
+@keyframes cue-in { from { opacity: 0; transform: translateY(4px); } }
+
+@supports not (view-transition-name: openice-main) {
+  .motion-panel { animation: content-in var(--motion-page) var(--motion-ease) both; }
+}
+.plugin-hero,.feedback,.warning,.banner,.field-error,.field-info[open] .rich-text,.page-directory li {
+  animation: cue-in var(--motion-panel) var(--motion-ease) both;
+}
+.rail,.bar,.panel,.theme-group,.workspace-card,.stream,.inventory th,.directory th {
+  transition: background-color var(--motion-panel) var(--motion-ease),border-color var(--motion-panel),color var(--motion-fast);
+}
+.rail nav button,.tabs button,.theme-group button,.item-name,.endpoint-disclosure button,[data-slot=button] {
+  transition: background-color var(--motion-fast),border-color var(--motion-fast),color var(--motion-fast),box-shadow var(--motion-fast),transform var(--motion-fast) var(--motion-ease);
+}
+.stat {
+  transition: background-color var(--motion-panel),border-color var(--motion-fast),transform var(--motion-panel) var(--motion-ease);
+}
+.stat:hover { transform: translateY(-2px); }
+.stat:active,.rail nav button:active,[data-slot=button]:not(:disabled):active { transform: scale(.985); }
+.tabs button { position: relative; }
+.tabs button.selected { border-bottom-color: transparent; }
+.tabs button::after {
+  position: absolute; content: ""; inset: auto 5px -1px; height: 2px;
+  border-radius: 999px; background: var(--ink); opacity: 0; transform: scaleX(.6);
+  transition: opacity var(--motion-fast),transform var(--motion-panel) var(--motion-ease);
+}
+.tabs button.selected::after { opacity: 1; transform: scaleX(1); }
+[data-slot=sidebar-gap],[data-slot=sidebar-container] {
+  transition-duration: var(--motion-page);
+  transition-timing-function: var(--motion-ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; --motion-panel: 0ms; --motion-page: 0ms; }
+  *,*::before,*::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  .stat:hover,.stat:active,.rail nav button:active,[data-slot=button]:not(:disabled):active { transform: none; }
+}

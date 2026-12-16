@@ -1,0 +1,347 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body {
+        margin: 0;
+        display: flex;
+        gap: 18px;
+        background: #777;
+        font: 16px sans-serif;
+      }
+      iframe {
+        border: none;
+        flex-shrink: 0;
+      }
+      button {
+        padding: 10px;
+        margin: 10px;
+      }
+      aside {
+        color: white;
+        line-height: 1.6;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe width="360" height="752" src="../"></iframe>
+    <iframe width="393" height="800" src="../"></iframe>
+    <aside>
+      <button id="resize">Toggle host resize</button
+      ><button id="test" disabled>Replay touch input</button>
+      <div id="results">Waiting</div>
+    </aside>
+    <script type="module">
+      const [mobile, second] = document.querySelectorAll('iframe')
+      document.querySelector('#resize').onclick = () =>
+        (second.height = second.height === '800' ? '454' : '800')
+      const log = document.querySelector('#results')
+      const frame = () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        )
+      mobile.addEventListener('load', async () => {
+        while (!mobile.contentDocument.querySelector('.gesture-plane'))
+          await frame()
+        document.querySelector('#test').disabled = false
+      })
+      document.querySelector('#test').onclick = async () => {
+        const win = mobile.contentWindow,
+          doc = mobile.contentDocument
+        const click = async (selector) => {
+          doc.querySelector(selector).click()
+          await frame()
+        }
+        const openSwitcher = () => click('.connection button:nth-child(2)')
+        if (!doc.querySelector('.cursor')) {
+          await openSwitcher()
+          await click('[aria-label="悬浮鼠标"]')
+        }
+        const plane = doc.querySelector('.gesture-plane')
+        const events = []
+        const collect = (e) => events.push(e.detail)
+        win.addEventListener('remote-input', collect)
+        const send = (type, id, x, y) =>
+          plane.dispatchEvent(
+            new win.PointerEvent('pointer' + type, {
+              pointerId: id,
+              pointerType: 'touch',
+              clientX: x,
+              clientY: y,
+              bubbles: true,
+              cancelable: true,
+            }),
+          )
+        const check = (name, ok) => {
+          const div = document.createElement('div')
+          div.textContent = (ok ? 'PASS ' : 'FAIL ') + name
+          log.append(div)
+        }
+        const pos = () => doc.querySelector('.cursor').getBoundingClientRect()
+        const zoom = () =>
+          doc.querySelector('.desktop').getBoundingClientRect().width
+        log.textContent = ''
+        try {
+          check(
+            'single non-scrollable hit plane',
+            doc.elementFromPoint(155, 225) === plane &&
+              win.getComputedStyle(plane).touchAction === 'none',
+          )
+          const toolbar = doc.querySelector('.connection')
+          const fab = doc.querySelector('.temporary-fullscreen')
+          check(
+            'only three permanent controls',
+            toolbar.querySelectorAll('button').length === 3 &&
+              !toolbar.contains(fab),
+          )
+          toolbar.click()
+          await frame()
+          check(
+            'toolbar gap reveals the fullscreen button',
+            !fab.inert && win.getComputedStyle(fab).pointerEvents === 'auto',
+          )
+          const initial = pos(),
+            size = zoom()
+          send('down', 1, 150, 217)
+          send('move', 1, 150, 300)
+          await frame()
+          check(
+            'vertical cursor +83',
+            Math.abs(pos().top - initial.top - 83) < 1,
+          )
+          send('move', 1, 211, 300)
+          send('up', 1, 211, 300)
+          await frame()
+          check(
+            'horizontal cursor +61',
+            Math.abs(pos().left - initial.left - 61) < 1,
+          )
+          check(
+            'no click, wheel or native scroll',
+            events.length > 0 &&
+              events.every(
+                (e) => e.type === 'pointer' && e.action === 'move',
+              ) &&
+              doc.querySelector('.rows').scrollLeft === 0,
+          )
+          const list = doc.querySelector('.rows')
+          const first = list.firstElementChild
+          const heading = doc.querySelector('.columns')
+          const measure = (el) => el.getBoundingClientRect()
+          const top = measure(first).top,
+            left = measure(first).left,
+            header = measure(heading).left
+          const swipePair = async (dx, dy) => {
+            send('down', 1, 132, 230)
+            send('down', 2, 210, 230)
+            send('move', 1, 132 + dx, 230 + dy)
+            send('move', 2, 210 + dx, 230 + dy)
+            await frame()
+            send('up', 1, 132 + dx, 230 + dy)
+            send('up', 2, 210 + dx, 230 + dy)
+            await frame()
+          }
+          await swipePair(1, -50)
+          check(
+            'two-finger scroll moves actual rows',
+            measure(first).top < top - 48 &&
+              list.scrollLeft === 0 &&
+              zoom() === size,
+          )
+          const scrolledY = measure(first).top
+          await swipePair(-66, -1)
+          check(
+            'horizontal scroll moves columns, rows in sync',
+            measure(first).left < left - 64 &&
+              Math.abs(
+                measure(heading).left - header - measure(first).left + left,
+              ) < 1 &&
+              measure(first).top === scrolledY,
+          )
+          check(
+            'axis marked in horizontal wheel data',
+            events.some(
+              (e) => e.type === 'wheel' && e.deltaX > 50 && e.deltaY === 0,
+            ),
+          )
+          await swipePair(75, 0)
+          await swipePair(0, 60)
+          check(
+            'reverse returns to first file and column',
+            list.scrollLeft === 0 && list.scrollTop === 0,
+          )
+          send('down', 1, 125, 190)
+          send('down', 2, 225, 190)
+          send('move', 1, 75, 190)
+          send('move', 2, 275, 190)
+          await frame()
+          send('up', 1, 75, 190)
+          send('up', 2, 275, 190)
+          await frame()
+          check('two-finger zoom 2x', Math.abs(zoom() / size - 2) < 0.005)
+          const saved = pos()
+          send('down', 1, 175, 213)
+          send('move', 1, 141, 191)
+          send('up', 1, 141, 191)
+          await frame()
+          check(
+            'pointer moves on a zoomed desktop',
+            Math.abs(pos().left - saved.left + 34) < 1 &&
+              Math.abs(pos().top - saved.top + 22) < 1,
+          )
+          send('down', 1, 240, 246)
+          send('cancel', 1, 240, 246)
+          const after = pos()
+          send('down', 3, 240, 246)
+          send('move', 3, 220, 233)
+          send('up', 3, 220, 233)
+          await frame()
+          check('cancel and re-enter', Math.abs(pos().top - after.top + 13) < 1)
+          const bar = doc.querySelector('.connection')
+          const grip = bar.querySelector('button:nth-child(2)')
+          function gripEvent(type, x) {
+            grip.dispatchEvent(
+              new win.PointerEvent('pointer' + type, {
+                pointerType: 'touch',
+                pointerId: 8,
+                clientX: x,
+                clientY: 25,
+                buttons: type === 'up' ? 0 : 1,
+                button: type === 'move' ? -1 : 0,
+                bubbles: true,
+                cancelable: true,
+              }),
+            )
+          }
+          const before = measure(bar).left
+          gripEvent('down', 180)
+          gripEvent('move', 32)
+          gripEvent('up', 32)
+          await frame()
+          check(
+            'Win drag left stays in session',
+            measure(bar).left < 7 && !doc.querySelector('.overview'),
+          )
+          gripEvent('down', 72)
+          gripEvent('move', 340)
+          gripEvent('up', 340)
+          await frame()
+          check(
+            'Win drag right stays inside the screen',
+            measure(bar).right <= 358 && measure(bar).left > before + 60,
+          )
+          bar.querySelector('button').click()
+          await frame()
+          gripEvent('down', 290)
+          gripEvent('up', 290)
+          await frame()
+          check('Win tap opens switcher', !!doc.querySelector('.overview'))
+          doc.querySelector('[aria-label="直接触控"]').click()
+          await frame()
+          check(
+            'direct input hides cursor and keeps bar location',
+            !doc.querySelector('.cursor') && measure(bar).left > before + 60,
+          )
+          const openDevices = async () => {
+            await openSwitcher()
+            await click('[aria-label="主页"]')
+          }
+          const setMarker = async (value) => {
+            await openDevices()
+            await click('[aria-label="设置"]')
+            const selector = '[aria-label="Show touch indicator"]'
+            const enabled =
+              doc.querySelector(selector).getAttribute('aria-checked') ===
+              'true'
+            if (enabled !== value) await click(selector)
+            check(
+              'indicator setting ' + (value ? 'on' : 'off'),
+              doc.querySelector(selector).getAttribute('aria-checked') ===
+                String(value),
+            )
+            await click('.settings header button:last-child')
+            await click('.pcFace')
+            return enabled
+          }
+          const testTap = async (enabled) => {
+            const count = events.length
+            send('down', 1, 170, 300)
+            send('up', 1, 170, 300)
+            // Vue flushes its DOM mutations in a microtask. A throttled
+            // browser can skip the entire 240 ms marker between frames.
+            await Promise.resolve()
+            check(
+              'direct tap with indicator ' + (enabled ? 'on' : 'off'),
+              !!doc.querySelector('.tap') === enabled &&
+                events.slice(count).some((e) => e.action === 'up'),
+            )
+          }
+          const original = await setMarker(false)
+          try {
+            await testTap(false)
+            await setMarker(true)
+            await testTap(true)
+            await new Promise((resolve) => setTimeout(resolve, 300))
+            check('indicator fades', !doc.querySelector('.tap'))
+          } finally {
+            await setMarker(original)
+          }
+          send('down', 1, 240, 346)
+          send('move', 1, 180, 346)
+          await frame()
+          check(
+            'direct left swipe displays later columns',
+            measure(first).left < left - 58 && list.scrollTop === 0,
+          )
+          send('up', 1, 180, 346)
+          send('down', 1, 185, 400)
+          send('move', 1, 185, 338)
+          await frame()
+          check('direct up swipe moves files', measure(first).top < top - 60)
+          send('up', 1, 185, 338)
+          bar.querySelector('button').click()
+          await frame()
+          check(
+            'pan control is visible for zoomed direct touch',
+            !!doc.querySelector('.panHandle') && zoom() > size * 1.95,
+          )
+          bar.querySelector('button').click()
+          gripEvent('down', 290)
+          gripEvent('up', 290)
+          await frame()
+          doc.querySelector('[aria-label="悬浮鼠标"]').click()
+          await frame()
+          check('switch back to mouse', !!doc.querySelector('.cursor'))
+          if (!fab.inert)
+            await new Promise((resolve) => setTimeout(resolve, 5100))
+          const rect = fab.getBoundingClientRect()
+          check(
+            'hidden fullscreen area passes input through',
+            fab.inert &&
+              win.getComputedStyle(fab).pointerEvents === 'none' &&
+              doc.elementFromPoint(
+                rect.x + rect.width / 2,
+                rect.y + rect.height / 2,
+              ) === plane,
+          )
+          send('move', 1, 340, 740)
+          await frame()
+          check('touch never reveals the corner overlay', fab.inert)
+          plane.dispatchEvent(
+            new win.PointerEvent('pointermove', {
+              pointerType: 'mouse',
+              clientX: 335,
+              clientY: 730,
+              bubbles: true,
+            }),
+          )
+          await frame()
+          check('mouse approach reveals the corner overlay', !fab.inert)
+        } finally {
+          win.removeEventListener('remote-input', collect)
+        }
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,5 @@
+{
+  "name": "storage.v1", "unique": false,
+  "description": "存储池、虚拟磁盘和存储性能。",
+  "functions": ["listStoragePools", "listVolumes", "applyVolumes", "getStoragePerformance"]
+}

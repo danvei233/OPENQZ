@@ -1,0 +1,32 @@
+{
+  "name": "openqz-portal",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:host-terminal": "node build-host-terminal.mjs",
+    "build:host-tasks": "node build-host-tasks.mjs",
+    "preview": "vite preview",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@ant-design/icons-vue": "^7.0.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "ant-design-vue": "^4.2.6",
+    "echarts": "^6.1.0",
+    "pinia": "^2.1.7",
+    "simple-icons": "^16.21.0",
+    "three": "^0.184.0",
+    "vue": "^3.5.13",
+    "vue-web-terminal": "3.4.2"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.7",
+    "esbuild": "0.28.2",
+    "vite": "^7.3.8"
+  }
+}

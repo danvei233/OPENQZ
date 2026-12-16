@@ -1,0 +1,14 @@
+{
+  "package":"org.openqz.guestfixture",
+  "name":"GuestService integration fixture",
+  "version":"1.0.0",
+  "author":"OpenQZ",
+  "description":"Sandboxed GuestService integration fixture",
+  "types":["plugin"],
+  "dependencies":{"core":">=0.1.0"},
+  "routes":[{"method":"GET","path":"/info"}],
+  "functions":[
+    {"name":"info","input":"{}","output":"{}"},
+    {"name":"check","input":"GuestInvocation","output":"GuestService result"}
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "name": "network.v1", "unique": false,
+  "description": "网卡、独立公网、上网 NAT、VPC 和网络策略。",
+  "functions": ["getNetwork", "applyNetwork", "setNetworkEnabled"]
+}

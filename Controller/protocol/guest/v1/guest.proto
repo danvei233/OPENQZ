@@ -1,0 +1,320 @@
+syntax = "proto3";
+
+package openqz.guest.v1;
+
+option go_package = "openqz/guest-protocol/v1;guestv1";
+
+// Wire schema draft. Each frame is length-delimited after the authenticated
+// transport handshake. Limits and message direction are defined in GUEST_AGENT.md.
+message Frame {
+  oneof body {
+    Hello hello = 1;
+    Welcome welcome = 2;
+    Request request = 3;
+    Response response = 4;
+    StreamData stream_data = 5;
+    StreamCredit stream_credit = 6;
+  }
+}
+
+enum Channel {
+  CHANNEL_UNSPECIFIED = 0;
+  CHANNEL_CONTROL = 1;
+  CHANNEL_FILE = 2;
+}
+
+message Hello {
+  repeated uint32 versions = 1;
+  Channel channel = 2;
+  bytes control_session = 3;
+  bytes channel_ticket = 4;
+}
+
+message Welcome {
+  uint32 protocol_version = 1;
+  bytes control_session = 2;
+  bytes file_channel_ticket = 3;
+  uint32 max_frame_bytes = 4;
+}
+
+message Request {
+  string request_id = 1;
+  uint64 deadline_unix_millis = 2;
+  bytes operation_scope = 3; // Opaque namespace issued by the authenticated controller.
+  oneof operation {
+    AgentRequest agent = 10;
+    ExecRequest exec = 11;
+    TerminalRequest terminal = 12;
+    FileRequest file = 13;
+    StreamData stream_input = 14;
+  }
+}
+
+message Empty {}
+
+message AgentRequest {
+  oneof operation {
+    Empty ping = 1;
+    Empty info = 2;
+    Empty capabilities = 3;
+    Update update = 4;
+    Empty restart = 5;
+    string update_status = 6; // Hex SHA-256 of the exact signed manifest.
+  }
+}
+
+message Update {
+  bytes release_manifest = 1;
+  bytes manifest_signature = 2;
+  string staged_artifact_id = 3;
+}
+
+message UpdateStatus {
+  string id = 1;
+  string version = 2;
+  string outcome = 3;
+  string error = 4;
+}
+
+message GuestInfo {
+  string agent_version = 1;
+  uint32 protocol_version = 2;
+  string os = 3;
+  string distribution = 4;
+  string os_version = 5;
+  string arch = 6;
+  string hostname = 7;
+  string hypervisor = 8;
+  string transport = 9;
+  string privilege = 10;
+  repeated string shells = 11;
+  repeated string capabilities = 12;
+}
+
+message ExecRequest {
+  oneof operation {
+    ExecRun run = 1;
+    string status = 2;
+    ExecOutput output = 3;
+    string cancel = 4;
+    Page list = 5;
+  }
+}
+
+message ExecRun {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    MODE_SYNC = 1;
+    MODE_ASYNC = 2;
+    MODE_STREAM = 3;
+  }
+  Mode mode = 1;
+  oneof command {
+    Program program = 2;
+    Shell shell = 3;
+  }
+  string working_directory = 4;
+  map<string, string> environment = 5;
+  uint64 timeout_millis = 6;
+  bool has_stdin = 7;
+}
+
+message Program {
+  string executable = 1;
+  repeated string argv = 2;
+}
+
+message Shell {
+  string executable = 1;
+  string script = 2;
+}
+
+message ExecOutput {
+  string process_id = 1;
+  // Opaque cursor covering both stdout and stderr.
+  bytes cursor = 2;
+  bool follow = 3;
+}
+
+message ProcessStatus {
+  string process_id = 1;
+  string request_id = 2;
+  string state = 3;
+  optional int32 exit_code = 4;
+  uint64 started_unix_millis = 5;
+  optional uint64 completed_unix_millis = 6;
+  optional uint32 stream_id = 7;
+  string error = 8;
+}
+
+message ProcessPage {
+  repeated ProcessStatus items = 1;
+  bytes next_cursor = 2;
+}
+
+message StreamHandle {
+  uint32 stream_id = 1;
+  bytes next_cursor = 2;
+  bool truncated = 3;
+}
+
+message TerminalRequest {
+  oneof operation {
+    TerminalOpen open = 1;
+    TerminalResize resize = 2;
+    uint32 close = 3;
+    TerminalOutput output = 4;
+  }
+}
+
+message TerminalOutput {
+  uint32 stream_id = 1;
+  bytes cursor = 2;
+}
+
+message TerminalOpen {
+  string shell = 1;
+  TerminalSize size = 2;
+}
+
+message TerminalResize {
+  uint32 stream_id = 1;
+  TerminalSize size = 2;
+}
+
+message TerminalSize {
+  uint32 rows = 1;
+  uint32 columns = 2;
+}
+
+message FileRequest {
+  oneof operation {
+    Transfer upload = 1;
+    Transfer download = 2;
+    string stat = 3;
+    DirectoryPage list = 4;
+    string mkdir = 5;
+    string remove = 6;
+    Rename rename = 7;
+    Chmod chmod = 8;
+    string checksum = 9;
+    TransferCommit commit_upload = 10;
+    bytes upload_status = 11;
+    FileRead read = 12;
+    uint32 close_download = 13;
+  }
+}
+
+message Transfer {
+  string path = 1;
+  bytes resume_token = 2;
+  uint64 offset = 3;
+  optional uint64 total_size = 4;
+  bytes sha256 = 5;
+}
+
+message TransferState {
+  uint32 stream_id = 1;
+  bytes resume_token = 2;
+  uint64 committed_offset = 3;
+  optional uint64 total_size = 4;
+  bytes sha256 = 5;
+  bool published = 6;
+}
+
+message TransferCommit {
+  bytes resume_token = 1;
+}
+
+message FileRead {
+  uint32 stream_id = 1;
+  uint64 offset = 2;
+}
+
+message DirectoryPage {
+  string path = 1;
+  Page page = 2;
+}
+
+message Rename {
+  string source = 1;
+  string destination = 2;
+}
+
+message Chmod {
+  string path = 1;
+  uint32 posix_mode = 2;
+}
+
+message FileInfo {
+  string path = 1;
+  string kind = 2;
+  uint64 size = 3;
+  uint64 modified_unix_millis = 4;
+}
+
+message FilePage {
+  repeated FileInfo items = 1;
+  bytes next_cursor = 2;
+}
+
+message Page {
+  bytes cursor = 1;
+  uint32 limit = 2;
+}
+
+message Response {
+  string request_id = 1;
+  oneof result {
+    Error error = 2;
+    Empty ok = 3;
+    GuestInfo info = 4;
+    ProcessStatus process = 5;
+    ProcessPage processes = 6;
+    StreamHandle stream = 7;
+    TransferState transfer = 8;
+    FileInfo file = 9;
+    FilePage files = 10;
+    bytes sha256 = 11;
+    OutputBatch output = 12;
+    StreamData data = 13;
+    UpdateStatus update_status = 14;
+  }
+}
+
+message OutputBatch {
+  repeated StreamData chunks = 1;
+  bytes next_cursor = 2;
+  bool truncated = 3;
+  bool complete = 4;
+}
+
+message Error {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+}
+
+// Streams carry raw bytes inside protobuf framing: no JSON or base64 layer.
+message StreamData {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_STDIN = 1;
+    KIND_STDOUT = 2;
+    KIND_STDERR = 3;
+    KIND_TERMINAL = 4;
+    KIND_FILE = 5;
+  }
+  uint32 stream_id = 1;
+  Kind kind = 2;
+  uint64 offset = 3;
+  bytes data = 4;
+  bool end_of_stream = 5;
+}
+
+message StreamCredit {
+  uint32 stream_id = 1;
+  StreamData.Kind kind = 2;
+  uint64 consumed_offset = 3;
+  uint32 window_bytes = 4;
+}

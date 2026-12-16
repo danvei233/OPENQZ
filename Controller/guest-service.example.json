@@ -1,0 +1,17 @@
+{
+  "control_port": 47123,
+  "rescue_port": 47124,
+  "file_port": 47125,
+  "peer_ca": "guest-ca.pem",
+  "certificate": "host.pem",
+  "private_key": "host-key.pem",
+  "guests": [
+    {
+      "id": 19024,
+      "provider_ref": "example-linux-vm",
+      "peer": "19024",
+      "transport": "vsock",
+      "cert_sha256": ""
+    }
+  ]
+}

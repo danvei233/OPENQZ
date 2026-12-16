@@ -1,0 +1,7 @@
+transport = "vsock"
+control_port = 48123
+enrollment_port = 48126
+rescue_port = 48124
+rescue_all_ports = true
+allow_exec = true
+allow_terminal = true

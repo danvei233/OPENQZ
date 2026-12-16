@@ -1,0 +1,93 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=contain, interactive-widget=resizes-content" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="mock"></div>
+    <script type="module">
+      import { createApp } from 'vue'
+      import App from '../src/App.vue'
+      import '../src/style.css'
+      Object.defineProperty(screen.orientation, 'type', {
+        value: 'portrait-primary',
+        configurable: true,
+      })
+      const desktop = new URLSearchParams(location.search).has('desktop')
+      const match = window.matchMedia.bind(window)
+      const immersive = new EventTarget()
+      immersive.matches = !new URLSearchParams(location.search).has('windowed')
+      window.matchMedia = (q) => {
+        if (q === '(display-mode: fullscreen)') return immersive
+        if (q === '(pointer: coarse)') return match(desktop ? 'not all' : 'all')
+        return match(q)
+      }
+      window.setImmersive = (value) => {
+        immersive.matches = value
+        immersive.dispatchEvent(new Event('change'))
+      }
+      const keyboard = new EventTarget()
+      keyboard.overlaysContent = false
+      const rect = (top) =>
+        new DOMRect(0, top, top ? innerWidth : 0, top ? innerHeight - top : 0)
+      keyboard.boundingRect = rect(0)
+      Object.defineProperty(navigator, 'virtualKeyboard', {
+        value: keyboard,
+        configurable: true,
+      })
+      Object.defineProperty(navigator, 'maxTouchPoints', {
+        value: desktop ? 0 : 5,
+        configurable: true,
+      })
+      window.simulateKeyboard = (top, offset = 0) => {
+        keyboard.boundingRect = rect(top)
+        keyboard.boundingRect.y -= offset
+        keyboard.dispatchEvent(new Event('geometrychange'))
+        const mock = document.querySelector('#mock')
+        mock.style.cssText = top
+          ? 'background:#282828;position:absolute;inset:' +
+            top +
+            'px 0 0;color:#ddd;text-align:center;z-index:100'
+          : 'display:none'
+        mock.textContent = 'IME'
+      }
+      // The two replays should neither read nor persist real device settings.
+      const prefs = new Map()
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        value: {
+          getItem: (key) => prefs.get(key) ?? null,
+          setItem: (key, value) => prefs.set(key, value),
+          removeItem: (key) => prefs.delete(key),
+        },
+      })
+      createApp(App).mount('#app')
+      // Optional top-level test. An iframe cannot opt into keyboard overlay.
+      if (window.top === window && new URLSearchParams(location.search).has('replay')) {
+        const result = document.createElement('output')
+        result.style.cssText='position:fixed;top:2px;left:0;background:black;color:white;z-index:500;pointer-events:none'
+        document.body.append(result)
+        const run = async () => {
+          const ssh = location.search.includes('view=ssh')
+          const toggle = document.querySelector(ssh ? '[aria-label="打开键盘"]' : '[aria-label="键盘"]')
+          if (!toggle) return setTimeout(run,100)
+          const before = keyboard.overlaysContent
+          toggle.click()
+          await new Promise(r=>setTimeout(r,60))
+          const h = innerHeight
+          const edge = h - 298
+          keyboard.boundingRect = new DOMRect(0,edge,innerWidth,282)
+          keyboard.dispatchEvent(new Event('geometrychange'))
+          await new Promise(r=>setTimeout(r,100))
+          const bar=document.querySelector(ssh ? '.tools' : '.strip')?.getBoundingClientRect().bottom
+          const expected = new URLSearchParams(location.search).get('imeMode') === 'overlay'
+          const ok=before===expected && keyboard.overlaysContent===expected && h===innerHeight && Math.abs(bar-edge)<1
+          result.textContent=(ok?'PASS':'FAIL')+' overlay before focus = '+before+', viewport = '+innerHeight+', top = '+edge+', toolbar = '+bar
+        }
+        run()
+      }
+    </script>
+  </body>
+</html>

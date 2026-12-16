@@ -1,0 +1,139 @@
+<!doctype html>
+<meta charset="utf-8" />
+<style>
+  body {
+    display: flex;
+    background: #555;
+    color: white;
+    font: 15px/1.55 sans-serif;
+    margin: 0;
+    gap: 12px;
+  }
+  iframe {
+    border: 0;
+    flex-shrink: 0;
+  }
+  button {
+    padding: 10px;
+  }
+</style>
+<iframe src="../" width="360" height="696"></iframe>
+<aside>
+  <button>Check device editing</button>
+  <div id="checks"></div>
+</aside>
+<script type="module">
+  const frame = document.querySelector('iframe')
+  const log = document.querySelector('#checks')
+  const doc = () => frame.contentDocument
+  const el = (s) => doc().querySelector(s)
+  const check = (msg, b) => {
+    log.append(
+      Object.assign(document.createElement('div'), {
+        textContent: (b ? 'PASS ' : 'FAIL ') + msg,
+      }),
+    )
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const wait = async (s) => {
+    const start = Date.now()
+    while (!el(s)) {
+      if (Date.now() - start > 6500) throw Error('Missing ' + s)
+      await sleep(50)
+    }
+    return el(s)
+  }
+  const click = async (s) => {
+    ;(await wait(s)).click()
+    await sleep(50)
+  }
+  const win = '[aria-label="Windows · 会话切换"]'
+  const toggle = '[aria-label="Clipboard"]'
+  const save = '.settings header button:last-child'
+  const wedit = '.thumb:has(.preview:not(.terminalCard)) .editThumb'
+  const sedit = '.thumb:has(.terminalCard) .editThumb'
+  const key = 'windows-app-vue.devices.1'
+  const changeSize = async (size) => {
+    const select = await wait('.fontSetting select')
+    select.value = size
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await sleep(50)
+  }
+  const value = () => el(toggle).getAttribute('aria-checked')
+  const read = () => JSON.parse(localStorage.getItem(key))
+  document.querySelector('button').onclick = async () => {
+    log.replaceChildren()
+    const previous = localStorage.getItem(key)
+    try {
+      await wait(win)
+      await click('[aria-label="键盘"]')
+      check(
+        'Desktop Win shows only shortcuts',
+        el('.strip') && !el('textarea[data-ime],.extended,.qwerty'),
+      )
+      await click('[aria-label="键盘"]')
+      check('Desktop Win hides shortcuts', !el('.strip'))
+      await click(win)
+      await click('[aria-label="主页"]')
+      await click('.pcFace:has(.terminalCard)')
+      check(
+        'Desktop SSH has persistent keys',
+        el('.rail [aria-label=Tab]') && !el('.tools [aria-label="打开键盘"]'),
+      )
+      await click('.tools [aria-label="扩展按键"]')
+      check(
+        'SSH optional extra keys',
+        el('.gridkeys') && !el('textarea[data-ime]'),
+      )
+      await click('.fold')
+      await click('.tabs .active')
+      await click('.sheetMenu button:nth-child(2)')
+      check(
+        'Two separate edit buttons',
+        doc().querySelectorAll('.editThumb').length === 2,
+      )
+      await click(wedit)
+      const before = value()
+      await click(toggle)
+      await click('[aria-label="取消"]')
+      await click(wedit)
+      check('Cancel discards changes', before === value())
+      await click(toggle)
+      await click(save)
+      check(
+        'Save keeps both sessions and SSH selection',
+        el('.current .terminalCard') &&
+          doc().querySelectorAll('.thumb').length === 2,
+      )
+      await click(sedit)
+      const n = el('.fontSetting select').value === '18' ? '15' : '18'
+      await changeSize(n)
+      await click(save)
+      check(
+        'Separate device records',
+        read().find((d) => d.protocol === 'ssh').fontSize === Number(n) &&
+          String(read().find((d) => d.protocol === 'rdp').clipboard) !== before,
+      )
+      await new Promise((resolve) => {
+        frame.addEventListener('load', resolve, { once: true })
+        frame.contentWindow.location.reload()
+      })
+      await click(win)
+      await click(wedit)
+      check('Windows setting survives reload', value() !== before)
+      await click('[aria-label="取消"]')
+      await click('[aria-label="主页"]')
+      await click('.pcFace:has(.terminalCard)')
+      await click('.tabs .active')
+      await click('.sheetMenu button:nth-child(2)')
+      await click(sedit)
+      check('SSH size survives reload', el('.fontSetting select').value === n)
+      await click('[aria-label="取消"]')
+    } catch (e) {
+      check(String(e), false)
+    } finally {
+      if (previous === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, previous)
+    }
+  }
+</script>

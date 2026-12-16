@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      body {
+        margin: 0;
+        display: flex;
+        gap: 10px;
+        background: #333;
+      }
+      iframe {
+        border: none;
+        flex-shrink: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module">
+      import { createApp } from 'vue'
+      import ConnectionScreen from '../src/components/ConnectionScreen.vue'
+      import '../src/style.css'
+      const state = new URL(location.href).searchParams.get('state')
+      if (state) {
+        const screen = document.createElement('main')
+        document.body.append(screen)
+        createApp(ConnectionScreen, {
+          attempt: state === 'retry' ? 1 : 0,
+          activityId: '1b937002-b014-4a63-910b-e7537cd03012',
+          onCancel: () => (location.href = '../'),
+        }).mount(screen)
+      } else {
+        for (const [size, state] of [
+          [360, 'retry'],
+          [360, 'initial'],
+          [393, 'app'],
+        ]) {
+          const frame = document.createElement('iframe')
+          frame.width = size
+          frame.height = 752
+          frame.src = state === 'app' ? '../' : '?state=' + state
+          document.body.append(frame)
+        }
+      }
+    </script>
+  </body>
+</html>

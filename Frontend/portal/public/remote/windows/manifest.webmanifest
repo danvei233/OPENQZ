@@ -1,0 +1,15 @@
+{
+  "id": "/remote/windows/",
+  "name": "RemoteWebPlus",
+  "short_name": "RemoteWebPlus",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "theme_color": "#061933",
+  "background_color": "#061933",
+  "icons": [
+    { "src": "./winremote-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "./winremote-512.png", "type": "image/png", "sizes": "512x512" }
+  ]
+}

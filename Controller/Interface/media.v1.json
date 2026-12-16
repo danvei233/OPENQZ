@@ -1,0 +1,5 @@
+{
+  "name": "media.v1", "unique": false,
+  "description": "节点自举镜像与 ISO 目录及虚拟机挂载。",
+  "functions": ["listMedia", "refreshMedia", "setMountedMedia", "setBootOrder"]
+}
