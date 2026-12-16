@@ -585,6 +585,7 @@ $("codecList").addEventListener("drop", (e) => {
 $("codecList").addEventListener("dragend", () => { dragged = null; });
 const STRATEGY_HINTS = {
   recommended: { i18n: "hint.strategyRecommended", text: "The client and the server choose." },
+  quality: { i18n: "hint.strategyQuality", text: "Request a LAN profile with normal compression. Uses more data on fast-changing screens." },
   bandwidth: { i18n: "hint.strategyBandwidth", text: "For slow links: the server sends less (no wallpaper or animations) and compresses more, which costs it more CPU." },
   server: { i18n: "hint.strategyServer", text: "For a busy server: it compresses less and sends more data instead." },
 };

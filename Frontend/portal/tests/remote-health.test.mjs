@@ -94,3 +94,13 @@ test('preconnected socket counts each payload once and recovery uses a fresh rel
   assert.equal(b.location.hash, '')
   assert.equal(b.engine.traffic.tx, 0)
 })
+
+test('high bandwidth requests LAN graphics without disabling compression or overriding explicit options', () => {
+  const context = {}
+  vm.runInNewContext(readFileSync(new URL('../public/remote/rdp/options.js', import.meta.url), 'utf8'), context)
+  const resolve = (strategy, extra) => Array.from(context.FreeRDPOptions.resolve({ strategy }, extra, {}))
+  assert.ok(resolve('quality').includes('/network:lan'))
+  assert.ok(!resolve('quality').includes('-compression'))
+  assert.ok(!resolve('recommended').some(arg => arg.startsWith('/network:')))
+  assert.deepEqual(resolve('quality', '/network:auto').filter(arg => arg.startsWith('/network:')), ['/network:auto'])
+})

@@ -170,6 +170,8 @@
     "set.recommended": "推荐",
     "set.bandwidth": "节省带宽",
     "set.serverLoad": "减轻服务器负载",
+    "set.highBandwidth": "高带宽",
+    "hint.strategyQuality": "按高速局域网请求画面，保留默认压缩。适合线路稳定但自动估速偏低的情况，画面快速变化时会增加流量。保存后重连生效。",
     "set.shortcuts": "快捷键",
     "set.whichKeys": "有哪些按键？",
     "set.restore": "恢复推荐设置",

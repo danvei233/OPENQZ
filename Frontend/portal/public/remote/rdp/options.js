@@ -128,6 +128,7 @@
   // no bulk compression, so the server compresses nothing beyond the video codec.
   const STRATEGIES = {
     recommended: [],
+    quality: [["network", "/network:lan"]],
     bandwidth: [["network", "/network:broadband-low"], ["compression", "+compression"], ["compression", "/compression-level:2"]],
     server: [["network", "/network:lan"], ["compression", "-compression"]],
   };
