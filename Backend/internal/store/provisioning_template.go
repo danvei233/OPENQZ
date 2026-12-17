@@ -15,7 +15,7 @@ const provisioningTemplateSeed = "default_provisioning_template_v1"
 func (s *Store) EnsureProvisioningTemplate(ctx context.Context) error {
 	db := s.db.WithContext(ctx)
 	var marker settingRow
-	err := db.Take(&marker, "key = ?", provisioningTemplateSeed).Error
+	err := db.Take(&marker, &settingRow{Key: provisioningTemplateSeed}).Error
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
@@ -23,7 +23,7 @@ func (s *Store) EnsureProvisioningTemplate(ctx context.Context) error {
 		if err := lockBusinessCounter(tx); err != nil {
 			return err
 		}
-		err := tx.Take(&marker, "key = ?", provisioningTemplateSeed).Error
+		err := tx.Take(&marker, &settingRow{Key: provisioningTemplateSeed}).Error
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}

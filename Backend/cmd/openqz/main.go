@@ -44,25 +44,32 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	databaseDriver := envOr("OPENQZ_DB_DRIVER", "sqlite")
-	databaseDSN := envOr("OPENQZ_DB_DSN", "./openqz.db")
-	storageKey, err := readStorageKey(os.Getenv("OPENQZ_STORAGE_KEY"))
+	cfg, fromEnv, err := bootConfig(mode)
+	if err != nil {
+		return err
+	}
+	storageKey, err := readStorageKey(cfg.StorageKey)
 	if err != nil {
 		return err
 	}
 	adminUser := strings.TrimSpace(os.Getenv("OPENQZ_ADMIN_USER"))
 	adminPassword := os.Getenv("OPENQZ_ADMIN_PASSWORD")
-	callbackURL := strings.TrimSpace(os.Getenv("OPENQZ_PUBLIC_URL"))
-	if adminUser == "" || adminPassword == "" {
+	callbackURL := cfg.PublicURL
+	if fromEnv && (adminUser == "" || adminPassword == "") {
 		return errors.New("OPENQZ_ADMIN_USER and OPENQZ_ADMIN_PASSWORD are required")
 	}
 	if callbackURL == "" {
 		return errors.New("OPENQZ_PUBLIC_URL is required and must be reachable by QZ nodes")
 	}
 
-	repository, err := store.Open(databaseDriver, databaseDSN, storageKey)
+	if !fromEnv && cfg.DBDriver == "sqlite" {
+		if _, err := os.Stat(cfg.DBDSN); err != nil {
+			return errors.New("已安装的主控数据库无法访问，请恢复原数据库")
+		}
+	}
+	repository, err := store.Open(cfg.DBDriver, cfg.DBDSN, storageKey)
 	if err != nil {
-		return fmt.Errorf("initialize database: %w", err)
+		return fmt.Errorf("打开 %s 数据库失败，请检查连接配置、表结构和权限", cfg.DBDriver)
 	}
 	defer repository.Close()
 
@@ -73,7 +80,7 @@ func run() error {
 		VNCRelayListenAddress: strings.TrimSpace(os.Getenv("OPENQZ_VNC_RELAY_LISTEN")),
 		VNCRelayAdvertiseHost: strings.TrimSpace(os.Getenv("OPENQZ_VNC_RELAY_HOST")),
 	}
-	hostControlEnabled, err := strconv.ParseBool(envOr("OPENQZ_ENABLE_HOST_CONTROL", "false"))
+	hostControlEnabled, err := strconv.ParseBool(envOr("OPENQZ_ENABLE_HOST_CONTROL", strconv.FormatBool(!fromEnv)))
 	if err != nil {
 		return errors.New("OPENQZ_ENABLE_HOST_CONTROL must be a boolean")
 	}
@@ -98,7 +105,13 @@ func run() error {
 	}
 	service := master.New(repository, client)
 	handler := mode.guard(httpapi.New(service, config))
-	if siteDir := strings.TrimSpace(os.Getenv("OPENQZ_STATIC_DIR")); siteDir != "" {
+	siteDir := strings.TrimSpace(os.Getenv("OPENQZ_STATIC_DIR"))
+	if !fromEnv && siteDir == "" {
+		if _, e := os.Stat("./web"); e == nil {
+			siteDir = "./web"
+		}
+	}
+	if siteDir != "" {
 		site, closeSite, err := openStaticSite(siteDir, handler)
 		if err != nil {
 			return fmt.Errorf("open static site: %w", err)
@@ -106,8 +119,12 @@ func run() error {
 		defer closeSite()
 		handler = site
 	}
-	if err := service.Bootstrap(context.Background(), adminUser, adminPassword); err != nil {
-		return fmt.Errorf("initialize admin account: %w", err)
+	if fromEnv {
+		if err := service.Bootstrap(context.Background(), adminUser, adminPassword); err != nil {
+			return fmt.Errorf("initialize admin account: %w", err)
+		}
+	} else if ok, err := repository.HasAnyAdmin(context.Background()); err != nil || !ok {
+		return errors.New("当前数据库缺少管理员，请核对安装配置和数据库备份")
 	}
 	if !mode.readOnly {
 		if err := repository.EnsureProvisioningTemplate(context.Background()); err != nil {

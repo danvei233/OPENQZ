@@ -19,15 +19,23 @@ import (
 
 func main() {
 	input := flag.String("source", "", "read-only legacy JSON snapshot")
+	config := flag.String("config", "", "installed OpenQZ master JSON config; defaults to a read-only preview")
+	dryRun := flag.Bool("dry-run", false, "check installed master and import into a disposable database")
 	target := flag.String("output", "", "new SQLite database path (must not exist)")
 	reconcile := flag.String("reconcile-ports", "", "preview legacy port repair against an existing SQLite database")
 	ipOrder := flag.String("restore-ip-order", "", "preview restoring legacy IP allocation order in an offline OpenQZ SQLite copy")
 	quota := flag.String("restore-reinstall-quota", "", "preview restoring legacy daily reinstall quotas in a migrated offline OpenQZ SQLite copy")
 	credentials := flag.String("restore-credentials", "", "restore missing legacy instance credentials in an offline OpenQZ SQLite copy")
-	apply := flag.Bool("apply", false, "apply the previewed legacy port repair to the existing offline SQLite database")
+	apply := flag.Bool("apply", false, "commit the selected migration or repair")
 	flag.Parse()
 	var err error
 	switch {
+	case *dryRun && (*apply || *config == ""):
+		err = errors.New("-dry-run requires -config and excludes -apply")
+	case *config != "" && (*target != "" || *reconcile != "" || *credentials != "" || *ipOrder != "" || *quota != ""):
+		err = errors.New("-config is exclusive with output and repair modes")
+	case *config != "":
+		err = runMaster(*input, *config, *apply, os.Stdout)
 	case *quota != "" && (*target != "" || *reconcile != "" || *credentials != "" || *ipOrder != ""):
 		err = errors.New("-restore-reinstall-quota is exclusive with other repair modes")
 	case *quota != "":
@@ -57,13 +65,45 @@ func main() {
 	case *reconcile != "":
 		err = runPortRepair(*input, *reconcile, *apply, os.Stdout)
 	case *apply:
-		err = errors.New("-apply requires -reconcile-ports, -restore-credentials, -restore-ip-order or -restore-reinstall-quota")
+		err = errors.New("-apply requires -config, -reconcile-ports, -restore-credentials, -restore-ip-order or -restore-reinstall-quota")
 	default:
 		err = run(*input, *target, os.Stdout)
 	}
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+func runMaster(input, path string, apply bool, output io.Writer) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var config struct {
+		Driver string `json:"dbDriver"`
+		DSN    string `json:"dbDSN"`
+		Key    string `json:"storageKey"`
+	}
+	if json.Unmarshal(data, &config) != nil || config.DSN == "" || config.Driver == "" {
+		return errors.New("expected an installed OpenQZ config with dbDriver and dbDSN")
+	}
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(config.Key))
+	if err != nil || len(key) != 32 {
+		return errors.New("config storageKey must be a Base64-encoded 32-byte key")
+	}
+	tables, err := loadSnapshot(input)
+	if err != nil {
+		return err
+	}
+	report := new(legacyqz.Report)
+	batch, err := legacyqz.PrepareForMaster(tables, report)
+	if err != nil {
+		return err
+	}
+	if err = store.ImportLegacyMaster(context.Background(), config.Driver, config.DSN, key, batch, report, apply); err != nil {
+		return err
+	}
+	return writeReport(output, report)
 }
 
 func loadSnapshot(input string) (map[string][]map[string]string, error) {

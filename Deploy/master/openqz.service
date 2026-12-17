@@ -1,0 +1,20 @@
+[Unit]
+Description=OpenQZ master
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openqz
+Group=openqz
+WorkingDirectory=/opt/openqz-master
+ExecStart=/opt/openqz-master/start.sh
+EnvironmentFile=-/etc/openqz.env
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

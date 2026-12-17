@@ -18,7 +18,7 @@ for part in "$dev"[0-9]* /dev/mapper/*; do
  mount -t ext4 -o ro "$part" /target 2>/dev/null || mount -t xfs -o ro "$part" /target || continue
  if { [ -f /target/usr/lib/os-release ] || [ -e /target/etc/os-release ]; } && [ -d /target/etc/systemd/system ]; then
   mount -o remount,rw /target; dst=/target/opt/openqz-guest
-  [ ! -e "$dst" ] || { echo 'OPENQZ FAILED: existing workspace';exit 1; }; mkdir -m 700 "$dst"
+  [ ! -e "$dst" ] || { echo 'OPENQZ FAILED: existing workspace';exit 1; }; mkdir -p -m 700 "$dst/files"; chmod 700 "$dst"
   for f in guest-agent guest-supervisor guest.toml;do cp "/opt/seed/$f" "$dst/$f";cmp "/opt/seed/$f" "$dst/$f";done
   chmod 700 "$dst/guest-agent" "$dst/guest-supervisor";chmod 600 "$dst/guest.toml";svc=/target/etc/systemd/system/openqz-guest-supervisor.service
   [ ! -e "$svc" ] || exit 1;cp /opt/seed/unit "$svc";mkdir -p /target/etc/systemd/system/multi-user.target.wants;ln -s ../openqz-guest-supervisor.service /target/etc/systemd/system/multi-user.target.wants/openqz-guest-supervisor.service

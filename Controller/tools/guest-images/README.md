@@ -1,5 +1,7 @@
 # OpenQZ Guest 离线注入工具
 
+发布附件 `OpenQZ-GuestInjector-amd64.zip` 同时包含 Hyper‑V 和 PVE 工具，完整步骤和源码构建命令见[模板制作教程](../../../docs/templates.md)。
+
 在安装 Hyper-V 的 Windows 宿主机上解压，用管理员 PowerShell 运行：
 
 ```powershell

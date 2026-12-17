@@ -1,5 +1,10 @@
 /*
 !/.gitignore
+!/.github/
+openqz.json
+openqz.json.pending
+openqz.env
+remote-acme.json
 !/.gitattributes
 !/README.md
 !/Backend/

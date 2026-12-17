@@ -1,0 +1,11 @@
+{
+  "masterId": 2101,
+  "nodeId": 41,
+  "hostId": 7,
+  "instanceId": 3201,
+  "name": "demo-web",
+  "guid": "2fc91a12-2c45-47ad-8260-f76b4d3df34f",
+  "state": "Running",
+  "macs": ["00155D000001"],
+  "ips": ["192.0.2.10"]
+}

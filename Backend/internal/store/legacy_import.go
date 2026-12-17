@@ -13,19 +13,17 @@ import (
 
 // ImportLegacy inserts metadata into an empty database without contacting nodes.
 func (s *Store) ImportLegacy(ctx context.Context, batch legacyqz.Batch, report *legacyqz.Report) error {
+	return s.importLegacy(ctx, batch, report, false)
+}
+
+func (s *Store) importLegacy(ctx context.Context, batch legacyqz.Batch, report *legacyqz.Report, installed bool) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		dst := &Store{db: tx, seal: s.seal}
 		if err := lockBusinessCounter(tx); err != nil {
 			return err
 		}
-		for _, table := range []any{&nodeRow{}, &instanceRow{}, &adminRow{}, &customerRow{}, &roleRow{}, &resourceRow{}, &taskRow{}, &recoveryPointRow{}, &networkRuleRow{}} {
-			var count int64
-			if err := tx.Unscoped().Model(table).Count(&count).Error; err != nil {
-				return err
-			}
-			if count != 0 {
-				return fmt.Errorf("legacy import requires an empty destination database")
-			}
+		if err := dst.checkLegacyDestination(ctx, batch, installed); err != nil {
+			return err
 		}
 		var err error
 		batch, err = translateImportIDs(tx, batch)
@@ -40,6 +38,9 @@ func (s *Store) ImportLegacy(ctx context.Context, batch legacyqz.Batch, report *
 		}
 		nodes := make(map[string]master.Node, len(batch.Nodes))
 		for _, n := range batch.Nodes {
+			if _, present := n.Options["controllerHostId"]; present {
+				return fmt.Errorf("legacy node %s has a controller binding", n.ID)
+			}
 			opts, err := mapJSON(n.Options)
 			if err != nil {
 				return err
@@ -108,7 +109,7 @@ func (s *Store) ImportLegacy(ctx context.Context, batch legacyqz.Batch, report *
 				return fmt.Errorf("instance %s: %w", i.ID, err)
 			}
 			for _, addr := range addresses {
-				if err := mustCreate(&ipClaimRow{Address: addr, InstanceID: i.ID}, "import IP claim"); err != nil {
+				if err := mustCreate(&ipClaimRow{Address: addr, InstanceID: i.ID}, "import IP claim "+addr); err != nil {
 					return err
 				}
 			}
@@ -138,7 +139,7 @@ func (s *Store) ImportLegacy(ctx context.Context, batch legacyqz.Batch, report *
 		}
 		for _, point := range batch.Recovery {
 			row := recoveryPointRow{ID: point.ID, InstanceID: point.InstanceID, Kind: point.Kind,
-				Name: point.Name, State: point.State, SourceNodeID: point.SourceNodeID,
+				Name: point.Name, State: point.State, SourceNodeID: dbID(point.SourceNodeID),
 				SourceNodeName: point.SourceNodeName, SourcePath: point.SourcePath, CreatedAt: point.CreatedAt}
 			if !active[point.InstanceID] {
 				return fmt.Errorf("unknown instance for recovery point %s", point.ID)
@@ -199,10 +200,18 @@ func (s *Store) ImportLegacy(ctx context.Context, batch legacyqz.Batch, report *
 				keys[claim] = true
 			}
 		}
-		if err := dst.SaveSiteSettings(ctx, batch.Site); err != nil {
+		if !installed {
+			if err := dst.SaveSiteSettings(ctx, batch.Site); err != nil {
+				return err
+			}
+		}
+		if err := dst.SaveExpirySettings(ctx, master.DefaultExpirySettings()); err != nil {
 			return err
 		}
-		return dst.SaveExpirySettings(ctx, master.DefaultExpirySettings())
+		if err := verifyLegacyImport(tx, batch, report); err != nil {
+			return err
+		}
+		return tx.Create(&settingRow{Key: legacyImportMarker, ValueJSON: "true"}).Error
 	})
 }
 

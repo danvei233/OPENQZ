@@ -48,23 +48,23 @@ Hyper-V 控制台、PVE 控制台和 Web RDP 共用同一套 Windows App 操作�
 
 在主控「基础设施 → HTTPS 证书」查看分发状态，也可以从「节点 → 宿主机 → 证书」进入对应节点。超级管理员在「签发设置」填写联系邮箱、DNS 服务商和凭据，已配置的凭据留空保留。具备节点写权限的管理员可配置每台宿主机的独立域名和 8000–8111 端口，并通过「立即分发」触发检查。请先完成 DNS 解析及 iKuai 同端口 TCP 转发。暂停后新连接使用主控中转，恢复后自动检查。签发失败时一小时后重试，也可修正配置后手动触发。
 
-主控环境 `OPENQZ_REMOTE_CONFIG=/www/openqz/remote-acme.json`，文件权限 0600，按分钟重新读取。`command` 为 lego 可执行文件的绝对路径；也可指向由管理员维护、接受相同参数的包装程序。`dns` 是 lego DNS 服务商名称，`environment` 配置其要求的环境变量，适用 DNS-01。使用自定义 DNS 命令时可用 `dns: "exec"`，在 `environment` 中设置 `EXEC_PATH`。证书账号与验证资料只放在主控。
+主控环境 `OPENQZ_REMOTE_CONFIG=/opt/openqz-master/remote-acme.json`，文件权限 0600，按分钟重新读取。`command` 为 lego 可执行文件的绝对路径；也可指向由管理员维护、接受相同参数的包装程序。`dns` 是 lego DNS 服务商名称，`environment` 配置其要求的环境变量，适用 DNS-01。使用自定义 DNS 命令时可用 `dns: "exec"`，在 `environment` 中设置 `EXEC_PATH`。证书账号与验证资料只放在主控。
 
 ```json
 {
-  "command": "/www/openqz/bin/lego-5.10.3",
-  "directory": "/www/openqz/acme-remote",
+  "command": "/opt/openqz-master/bin/lego-5.10.3",
+  "directory": "/opt/openqz-master/acme-remote",
   "email": "",
   "dns": "",
   "environment": {},
   "hosts": {
-    "1": {"domain":"c1.sermc.net","port":8108},
-    "2": {"domain":"s0.sermc.net","port":8108}
+    "1": {"domain":"hv.example.com","port":8108},
+    "2": {"domain":"pve.example.com","port":8108}
   }
 }
 ```
 
-上面是待填写的部署模板。域名应解析至对应节点出口；独立配置 iKuai 入站 TCP 到相应宿主机。GMK 规则 146：`wan1:8108 → 192.168.9.20:8108`。R620 计划目标 `192.168.9.254:8108`，配置前需恢复管理地址访问并再次确认外部端口空闲。
+上面是待填写的部署模板。域名应解析至对应节点出口；独立配置 iKuai 入站 TCP 到相应宿主机。例如公网 TCP 8108 转发至被控内网地址的 TCP 8108。
 
 ## 前端来源
 

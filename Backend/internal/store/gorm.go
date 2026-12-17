@@ -171,7 +171,7 @@ func (instanceRow) TableName() string { return "openqz_instances" }
 func (settingRow) TableName() string  { return "openqz_settings" }
 func (taskRow) TableName() string     { return "openqz_tasks" }
 
-func Open(driver, dsn string, key []byte) (*Store, error) {
+func openConnection(driver, dsn string, key []byte) (*Store, error) {
 	if len(key) != 32 {
 		return nil, errors.New("storage key must be 32 bytes")
 	}
@@ -207,8 +207,20 @@ func Open(driver, dsn string, key []byte) (*Store, error) {
 	if driver == "sqlite" {
 		sql.SetMaxOpenConns(1)
 	}
+	return &Store{db: db, seal: seal}, nil
+}
+
+func Open(driver, dsn string, key []byte) (*Store, error) {
+	s, e := openConnection(driver, dsn, key)
+	if e != nil {
+		return nil, e
+	}
+	db := s.db
+	sql, e := db.DB()
+	if e != nil {
+		return nil, e
+	}
 	legacyAdmins := db.Migrator().HasTable(&adminRow{}) && !db.Migrator().HasColumn(&adminRow{}, "Super")
-	s := &Store{db: db, seal: seal}
 	if e = s.upgradeNumericIDs(); e != nil {
 		_ = sql.Close()
 		return nil, e

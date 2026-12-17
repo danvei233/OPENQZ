@@ -428,7 +428,7 @@ func (m *migrationIDs) rewriteSavedState() error {
 	}
 	if tx.Migrator().HasTable(&settingRow{}) {
 		var row settingRow
-		if err := tx.Where("key = ?", "expiry").Take(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := tx.Where(&settingRow{Key: "expiry"}).Take(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
 		if row.ValueJSON != "" {

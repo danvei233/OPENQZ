@@ -178,7 +178,7 @@ func (s *Store) BeginWithNetworkAllocation(ctx context.Context, instance master.
 func allocateProvisioningIPs(tx *gorm.DB, instance *master.Instance, node master.Node, requested master.NetworkAllocation) (map[string]resourceRow, error) {
 	// NAT stock is shared between nodes. Acquire the allocation lock before
 	// taking an inventory snapshot. Use a write so SQLite serializes writers too.
-	if err := tx.Model(&settingRow{}).Where("key = ?", provisioningIPTransactionKey).
+	if err := tx.Model(&settingRow{}).Where(&settingRow{Key: provisioningIPTransactionKey}).
 		UpdateColumn("value_json", gorm.Expr("value_json")).Error; err != nil {
 		return nil, err
 	}

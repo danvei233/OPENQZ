@@ -1,0 +1,164 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: '0'
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.1' }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-only
+          MYSQL_DATABASE: install_test
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-timeout=5s --health-retries=20
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: install_test
+        ports: ['5432:5432']
+        options: --health-cmd="pg_isready" --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: PVE controller with embedded panel
+        run: python Deploy/controller/build.py pve --version "$VERSION" --out dist
+      - name: Test Go modules with disposable databases
+        env:
+          OPENQZ_TEST_MYSQL_DSN: root:ci-only@tcp(127.0.0.1:3306)/install_test?parseTime=true
+          OPENQZ_TEST_POSTGRES_DSN: postgres://postgres:ci-only@127.0.0.1:5432/install_test?sslmode=disable
+          OPENQZ_TEST_LEGACY_MYSQL_DSN: root:ci-only@tcp(127.0.0.1:3306)/legacy_test?parseTime=true
+          OPENQZ_TEST_LEGACY_POSTGRES_DSN: postgres://postgres:ci-only@127.0.0.1:5432/legacy_test?sslmode=disable
+        run: |
+          docker exec ${{ job.services.mysql.id }} mysql -uroot -pci-only -e 'CREATE DATABASE legacy_test'
+          docker exec ${{ job.services.postgres.id }} createdb -U postgres legacy_test
+          for module in Backend domain Controller Controller/guest Controller/protocol/guest Controller/protocol/host; do
+            go -C "$module" test ./... -count=1
+          done
+      - name: Admin
+        working-directory: Frontend/admin
+        env:
+          SKIP_INSTALL_SIMPLE_GIT_HOOKS: '1'
+        run: |
+          npm install -g "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile
+          pnpm exec vitest run --maxWorkers=2
+          pnpm build
+      - name: Remote UI, clients and MMUI
+        run: |
+          python Deploy/build-oqc.py
+          for app in remote-ui portal; do
+            npm --prefix "Frontend/$app" ci --replace-registry-host=always --no-audit
+            npm --prefix "Frontend/$app" test
+            npm --prefix "Frontend/$app" run build
+          done
+      - name: Master, migration and fresh install with TLS pairing
+        run: |
+          python Deploy/master/build.py
+          timeout 120 python Deploy/master/smoke.py dist
+      - name: Guest images and adoption kit
+        run: |
+          python -m unittest discover -s Deploy/tools -p 'test_*.py'
+          python -m pip install pycdlib==1.14.0
+          pwsh -File Controller/tools/guest-images/Build-GuestPayload.ps1 -OutputDirectory "$RUNNER_TEMP/guest"
+          python Deploy/tools/package.py --guest "$RUNNER_TEMP/guest" --output dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-and-tools
+          path: dist/OpenQZ-*
+          if-no-files-found: error
+          compression-level: 0
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: 'Controller/go.sum'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+      - run: python Deploy/controller/build.py hyperv --version "$env:VERSION" --out dist
+      - name: Verify clean installation and removal
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path dist/*.msi).Path
+          $dir = "$env:ProgramFiles\OpenQZ Controller"
+          $setup = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru -WindowStyle Hidden
+          if ($setup.ExitCode) { throw "MSI install failed: $($setup.ExitCode)" }
+          try {
+            $svc = Get-Service openqz-host-controller -ErrorAction Stop
+            if ($svc.Status -ne 'Stopped') { throw 'Controller started before pairing' }
+            foreach ($file in 'Initialize.ps1','openqz-controller.exe','guest-service.json','openqz-pki.exe') {
+              if (!(Test-Path "$dir\$file")) { throw "Missing $file" }
+            }
+          } finally {
+            $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru -WindowStyle Hidden
+            if ($remove.ExitCode) { throw "MSI uninstall failed: $($remove.ExitCode)" }
+          }
+          if (Get-Service openqz-host-controller -ErrorAction SilentlyContinue) { throw 'Service left installed' }
+      - run: go -C Controller test ./... -count=1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-msi
+          path: dist/*.msi
+          if-no-files-found: error
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check complete distribution
+        working-directory: dist
+        run: |
+          for file in Master-linux-amd64.tar.gz Controller-PVE-linux-amd64.tar.gz Controller-HyperV-windows-amd64.msi Legacy-linux-amd64.tar.gz Adoption.zip GuestInjector-amd64.zip; do
+            test -s "OpenQZ-$file"
+          done
+          sha256sum OpenQZ-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+      - name: Release version tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$VERSION" dist/* --verify-tag --repo "$GITHUB_REPOSITORY" --title "OpenQZ $VERSION" --generate-notes

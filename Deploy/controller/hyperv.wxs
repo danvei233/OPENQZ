@@ -1,0 +1,53 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="OpenQZ Hyper-V Controller" Manufacturer="OpenQZ" Version="$(Version)"
+           UpgradeCode="A29ED70C-1F1A-4F50-B554-A43A0856CCA1" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer OpenQZ Controller is already installed."
+                  Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="EXISTINGSERVICE">
+      <RegistrySearch Id="ServicePath" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\openqz-host-controller"
+                      Name="ImagePath" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT EXISTINGSERVICE"
+            Message="An existing openqz-host-controller service was found. Back up and migrate that installation first." />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="OpenQZ Controller">
+        <Component Id="HostService" Guid="7E6B3477-AD5F-4719-B06F-4432CFA3679F">
+          <File Source="$(Payload)\openqz-controller.exe" KeyPath="yes" />
+          <ServiceInstall Id="ControllerInstall" Name="openqz-host-controller" DisplayName="OpenQZ Host Controller"
+                          Description="OpenQZ Hyper-V host controller and GuestService"
+                          Type="ownProcess" Start="demand" ErrorControl="normal" Vital="yes"
+                          Arguments='managed -platform hyperv -home "[INSTALLFOLDER]state" -config "[INSTALLFOLDER]state\hyperv.json" -guest-config "[INSTALLFOLDER]state\guest-service.json" service' />
+          <ServiceControl Id="ControllerControl" Name="openqz-host-controller" Stop="both" Remove="uninstall" Wait="yes" />
+          <RegistryKey Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\EventLog\Application\openqz-host-controller">
+            <RegistryValue Name="TypesSupported" Type="integer" Value="7" />
+            <RegistryValue Name="EventMessageFile" Type="string" Value="[System64Folder]EventCreate.exe" />
+          </RegistryKey>
+          <?foreach Port in b813;b814;b815;b816 ?>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\0000$(Port)-facb-11e6-bd58-64006a7986d3"
+                           Name="ElementName" Type="string" Value="OpenQZ GuestService" />
+          <?endforeach?>
+        </Component>
+        <Component Id="Pki" Guid="*">
+          <File Source="$(Payload)\openqz-pki.exe" />
+        </Component>
+        <Component Id="GuestDefaults" Guid="*">
+          <File Source="$(Payload)\guest-service.json" />
+        </Component>
+        <Component Id="Initialization" Guid="*">
+          <File Id="Initialize" Source="$(Source)\Initialize.ps1" KeyPath="yes" />
+          <Shortcut Id="OpenQZSetup" Directory="ProgramMenuFolder" Name="OpenQZ Controller Setup"
+                    Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
+                    Arguments='-NoProfile -ExecutionPolicy Bypass -File "[#Initialize]" -Interactive'
+                    WorkingDirectory="INSTALLFOLDER" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Controller">
+      <ComponentRef Id="HostService" />
+      <ComponentRef Id="Pki" />
+      <ComponentRef Id="GuestDefaults" />
+      <ComponentRef Id="Initialization" />
+    </Feature>
+  </Package>
+</Wix>

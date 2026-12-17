@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenQZ PVE host controller
+After=network-online.target pve-cluster.service
+Wants=network-online.target
+ConditionPathExists=/var/lib/openqz-pve/identity.json
+
+[Service]
+Type=exec
+WorkingDirectory=/var/lib/openqz-pve
+UMask=0077
+ExecStartPre=/usr/sbin/modprobe vhost_vsock
+ExecStart=/opt/openqz-pve/controller managed -platform pve -home /var/lib/openqz-pve -config /var/lib/openqz-pve/pve.json -guest-config /var/lib/openqz-pve/guest-service.json run
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -24,14 +24,19 @@ snapshot_vps firewall_vps forward_domain_vps forward_port_vps config product tas
 def main(source, archive):
     source, archive = Path(source), Path(archive)
     os.umask(0o077)
-    config = (source / "config/database.php").read_text(encoding="utf-8-sig")
+    php = source / "config/database.php"
+    config = php.read_text(encoding="utf-8-sig") if php.is_file() else ""
     env = configparser.ConfigParser(interpolation=None, strict=False)
-    env.read_string("[root]\n" + (source / ".env").read_text(encoding="utf-8-sig"))
+    dotenv = source / ".env"
+    try:
+        env.read_string("[root]\n" + (dotenv.read_text(encoding="utf-8-sig") if dotenv.is_file() else ""))
+    except configparser.Error:
+        raise ValueError("Unable to parse the Qingzhou .env file") from None
     db = next((env[section] for section in env if section.lower() == "database"), {})
 
     def get(key, default=""):
-        value = db.get(key, env["root"].get("database." + key, ""))
-        if value:
+        value = db.get(key, env["root"].get("database." + key))
+        if value is not None:
             return value.strip().strip("'\"")
         match = re.search(
             rf"""'{key}'\s*=>\s*env\(\s*['"][^'"]+['"]\s*,\s*(['"])(.*?)\1\s*\)""",
@@ -40,14 +45,16 @@ def main(source, archive):
         return match[2] if match else default
 
     prefix, database = get("prefix", "cloud_"), get("database")
-    if not re.fullmatch(r"[A-Za-z0-9_]+", prefix) or not re.fullmatch(r"[A-Za-z0-9_]+", database):
+    if not re.fullmatch(r"[A-Za-z0-9_]*", prefix) or not re.fullmatch(r"[A-Za-z0-9_]+", database):
         raise ValueError("Unexpected database identifier")
+    if not get("username"):
+        raise ValueError("Missing database username in .env or config/database.php")
     args = [
         "--default-character-set=utf8mb4", "-h", get("hostname", "localhost"),
         "-P", get("hostport", "3306"), "-u", get("username"), database,
     ]
     auth = dict(os.environ, MYSQL_PWD=get("password"))
-    mysql = ["mysql", "--batch", "--skip-column-names", "--raw", *args]
+    mysql = ["mysql", "--no-defaults", "--batch", "--skip-column-names", "--raw", *args]
 
     def query(sql):
         return subprocess.check_output(mysql, input=sql, env=auth, encoding="utf-8")
@@ -74,15 +81,20 @@ def main(source, archive):
         if not cols or any(not re.fullmatch(r"[A-Za-z0-9_]+", col) for col in cols):
             raise ValueError("Unexpected source column identifier")
         values = ", ".join(f"'{c}', CAST(`{c}` AS CHAR CHARACTER SET utf8mb4)" for c in cols)
-        statements.append(f"SELECT JSON_ARRAY('{tag}', JSON_OBJECT({values})) FROM `{table}` ORDER BY `id`;")
+        order = " ORDER BY `id`" if "id" in cols else ""
+        statements.append(f"SELECT JSON_ARRAY('{tag}', JSON_OBJECT({values})) FROM `{table}`{order};")
     statements.append("COMMIT;")
 
     dump = archive / "legacy.sql.gz"
     staging_dump = archive / "legacy.sql.gz.partial"
+    dump_help = subprocess.check_output(["mysqldump", "--no-defaults", "--help"])
+    options = ["--no-defaults", "--single-transaction", "--skip-lock-tables", "--hex-blob", "--triggers"]
+    for option in ("--no-tablespaces", "--set-gtid-purged=OFF", "--column-statistics=0"):
+        if option.split("=")[0].encode() in dump_help:
+            options.append(option)
     with staging_dump.open("xb") as target, gzip.GzipFile(fileobj=target, mode="wb", compresslevel=6) as zipped:
         with subprocess.Popen(
-            ["mysqldump", "--single-transaction", "--skip-lock-tables", "--no-tablespaces",
-             "--set-gtid-purged=OFF", "--hex-blob", "--triggers", *args],
+            ["mysqldump", *options, *args],
             env=auth, stdout=subprocess.PIPE,
         ) as proc:
             shutil.copyfileobj(proc.stdout, zipped)
@@ -90,14 +102,18 @@ def main(source, archive):
                 raise RuntimeError("MySQL backup failed")
     staging_dump.rename(dump)
     tables = {name: [] for name in TABLES}
-    for line in query("\n".join(statements)).splitlines():
+    for line in query("\n".join(statements)).rstrip("\n").split("\n"):
+        if not line:
+            continue
         kind, row = json.loads(line)
         tables[kind].append({key: "" if value is None else value for key, value in row.items()})
     with (archive / "legacy-rows.json").open("x", encoding="utf-8") as stream:
         json.dump(tables, stream, ensure_ascii=False)
     with dump.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    (archive / "legacy.sql.gz.sha256").write_text(f"{digest}  legacy.sql.gz\n", encoding="ascii")
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    (archive / "legacy.sql.gz.sha256").write_text(f"{digest.hexdigest()}  legacy.sql.gz\n", encoding="ascii")
     print(json.dumps({name: len(rows) for name, rows in tables.items()}, sort_keys=True))
 
 

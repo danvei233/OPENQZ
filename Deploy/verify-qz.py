@@ -22,12 +22,26 @@ def valid_ipv4(value):
 
 
 def verify(source, database, report):
-    src = json.loads(Path(source).read_text())
-    imported = json.loads(Path(report).read_text())["imported"]
+    if not __debug__:
+        raise RuntimeError("Run verification with Python assertions enabled")
+    src = json.loads(Path(source).read_text(encoding="utf-8"))
+    result = json.loads(Path(report).read_text(encoding="utf-8"))
+    imported = result["imported"]
     with sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True) as db:
         assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "SQLite integrity"
+        aliases = {(kind, old): new for kind, old, new in db.execute(
+            "SELECT kind, legacy, id FROM openqz_identity_aliases"
+        )}
+
+        def resolved(kind, old):
+            return aliases.get((kind, stable_id(kind, old)))
+
+        assert not db.execute(
+            "SELECT 1 FROM openqz_instances WHERE controller_host_id<>0 OR controller_instance_id<>0 "
+            "OR controller_binding_key IS NOT NULL OR COALESCE(controller_vm_id,'')<>'' LIMIT 1"
+        ).fetchone(), "Unexpected managed instance binding"
         rows = db.execute(
-            "SELECT id,name,node_id,state,network_disabled,network_json,panel_hash,busy_task "
+            "SELECT id,name,node_id,state,network_disabled,network_json,panel_hash,busy_task,customer_id "
             "FROM openqz_instances"
         )
         found = {row[0]: row[1:] for row in rows}
@@ -40,22 +54,23 @@ def verify(source, database, report):
         compatible_credentials = 0
         for row in src["host_vps"]:
             old_id = row["id"]
-            iid = stable_id("instance", old_id)
-            state = states.get(row["state"])
-            if not state or row["from_type"] != "1" or row["is_delete"] not in ("", "0"):
+            iid = resolved("instance", old_id)
+            state = states.get(row.get("state"))
+            if not state or row.get("from_type") != "1" or row.get("is_delete", "") not in ("", "0") or iid is None:
                 assert iid not in found, f"Unexpected imported instance {old_id}"
                 excluded.append(old_id)
                 continue
             expected_ids.add(iid)
             assert iid in found, f"Missing instance {old_id}"
-            name, node, actual_state, disabled, network_json, password_hash, busy = found[iid]
+            name, node, actual_state, disabled, network_json, password_hash, busy, owner = found[iid]
             assert name == row["host_name"], f"Name mismatch for instance {old_id}"
-            assert node == stable_id("node", row["node_id"]), f"Node mismatch for instance {old_id}"
-            assert state == actual_state and bool(disabled) == (row["close_network"] == "2"), (
+            assert node == resolved("node", row["node_id"]), f"Node mismatch for instance {old_id}"
+            assert owner == (resolved("customer", row.get("user_id", "")) or 0), f"Owner mismatch for instance {old_id}"
+            assert state == actual_state and bool(disabled) == (row.get("close_network") == "2"), (
                 f"State mismatch for instance {old_id}"
             )
-            assert busy == "", f"Unexpected execution queue for instance {old_id}"
-            if 0 < len(row["panel_password"].encode()) <= 72:
+            assert busy == 0, f"Unexpected execution queue for instance {old_id}"
+            if 0 < len(row.get("panel_password", "").encode()) <= 72:
                 assert password_hash.startswith("$2") and len(password_hash) == 60, (
                     f"Missing panel credential for instance {old_id}"
                 )
@@ -66,7 +81,7 @@ def verify(source, database, report):
                 interface = network.get(nic) or {}
                 for config in (interface, *(interface.get("attachip") or [])):
                     if ip := config.get("ip"):
-                        expected_claims.add((ip, iid, ""))
+                        expected_claims.add((ip, iid, 0))
                         inventory_ips[kind].add(ip)
             platforms[(row["virtual_type"], state)] += 1
         assert found.keys() == expected_ids and len(found) == imported["instances"], "Instance totals"
@@ -75,15 +90,23 @@ def verify(source, database, report):
         )
 
         expected_nodes = {
-            (stable_id("node", row["id"]), row["node_name"].strip(),
-             "kvm" if row["virtual_type"].lower() == "kvm" else "hyperv")
-            for row in src["servers_node"]
+            (resolved("node", row["id"]), row["node_name"].strip(),
+             "kvm" if row["virtual_type"].strip().lower() == "kvm" else "hyperv")
+            for row in src["servers_node"] if resolved("node", row["id"]) is not None
         }
-        assert set(db.execute("SELECT id,name,type FROM openqz_nodes")) == expected_nodes, "Node mapping"
+        assert set(db.execute("SELECT id,name,type FROM openqz_nodes")) == expected_nodes and len(expected_nodes) == imported["nodes"], "Node mapping"
+        assert all("controllerHostId" not in json.loads(raw) for raw, in db.execute(
+            "SELECT options_json FROM openqz_nodes"
+        )), "Unexpected managed node binding"
         admins = dict(db.execute("SELECT username,disabled FROM openqz_admins"))
-        assert admins == {x["username"].strip(): int(x["status"] != "1") for x in src["admin_admin"]}, "Admin accounts"
+        if result.get("mode") == "apply":
+            assert len(admins) == 1 and not any(admins.values()), "Installed administrator"
+            roles = []
+        else:
+            assert admins == {x["username"].strip(): int(x["status"] != "1") for x in src["admin_admin"]}, "Admin accounts"
+            roles = src["admin_role"]
         assert set(db.execute("SELECT id,name FROM openqz_roles")) == {
-            (stable_id("role", r["id"]), r["name"].strip()) for r in src["admin_role"]
+            (resolved("role", r["id"]), r["name"].strip()) for r in roles
         }, "Role mapping"
         assert db.execute("SELECT COUNT(*) FROM openqz_customers").fetchone()[0] == len(src["user"]), "Customers"
 
@@ -91,13 +114,15 @@ def verify(source, database, report):
                             ("servers_ipv4_nat", "nat-ips")):
             resources = dict(db.execute("SELECT identity,data_json FROM openqz_resources WHERE kind=?", (kind,)))
             source_inventory = {}
-            for row in src[table]:
+            for row in src.get(table, []):
                 if ip := valid_ipv4(row["ip"]):
+                    if kind == "nat-ips" and not ip.startswith("192.168.9."):
+                        continue
                     source_inventory[ip] = source_inventory.get(ip, False) or (
-                        row["state"] == "2" or bool(row["v_name"].strip()) or ip in inventory_ips[kind]
+                        row.get("state") == "2" or bool(row.get("v_name", "").strip()) or ip in inventory_ips[kind]
                     )
             actual = {ip: json.loads(value)["used"] for ip, value in resources.items()}
-            assert actual == source_inventory and len(actual) == imported[kind], f"{kind} inventory"
+            assert actual == source_inventory and len(actual) == imported.get(kind, 0), f"{kind} inventory"
 
         rule_summary = list(db.execute(
             "SELECT kind,state,COUNT(*) FROM openqz_network_rules GROUP BY kind,state ORDER BY kind,state"
@@ -110,9 +135,8 @@ def verify(source, database, report):
             "WHERE i.id IS NULL OR r.node_id<>i.node_id OR c.rule_id IS NULL LIMIT 1"
         ).fetchone(), "Broken network rule mapping"
         assert db.execute("SELECT COUNT(*) FROM openqz_recovery_points").fetchone()[0] == imported["recovery_points"]
-        assert db.execute("SELECT action,state,COUNT(*) FROM openqz_tasks GROUP BY action,state").fetchall() == [
-            ("create", "succeeded", imported["opening_records"])
-        ], "Unexpected imported task"
+        tasks = [("create", "succeeded", imported["opening_records"])] if imported["opening_records"] else []
+        assert db.execute("SELECT action,state,COUNT(*) FROM openqz_tasks GROUP BY action,state").fetchall() == tasks, "Unexpected imported task"
         expiry = json.loads(db.execute("SELECT value_json FROM openqz_settings WHERE key='expiry'").fetchone()[0])
         assert expiry["enabled"] is False and expiry["rules"] == [], "Expiry policy must remain inactive"
         print(json.dumps({

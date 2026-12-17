@@ -1,0 +1,85 @@
+# 宿主机控制器安装与配对
+
+每台宿主机安装一份对应平台的控制器。先确认宿主机能访问主控的 HTTPS 地址、信任证书链、时间已同步。下面用 `https://panel.example.com` 表示主控根地址，按实际情况替换，可含端口。反向代理需要将 `/api/v1/controller/` 转到主控 API，并允许 `/api/v1/controller/channel` 升级为 WebSocket。控制器主动连接主控。
+
+## Proxmox VE
+
+使用 x86_64 PVE 节点的 root 终端，在发行包所在目录执行：
+
+```bash
+tar -xzf OpenQZ-Controller-PVE-linux-amd64.tar.gz
+cd openqz-pve
+./install.sh --master https://panel.example.com
+```
+
+脚本检查 `qm`、`pvesh`、`pvesm`、`qemu-img`、节点名称和 systemd，加载 `vhost_vsock`。首次安装会以本机名生成 `pve.json`，在本机创建 GuestService 证书并显示配对码。省略 `--master` 可交互输入地址。
+
+## Windows Hyper-V
+
+在 x64 宿主机启用 Hyper-V 和 Hyper-V PowerShell 管理模块，确认 `Get-VMHost` 正常。双击 `OpenQZ-Controller-HyperV-windows-amd64.msi` 安装，然后在开始菜单打开 **OpenQZ Controller Setup**，确认提权并输入主控地址。安装包内含运行所需的程序和默认配置。
+
+Server Core 或命令行安装可用管理员 Windows PowerShell：
+
+```powershell
+$msi = (Resolve-Path .\OpenQZ-Controller-HyperV-windows-amd64.msi).Path
+$result = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+if ($result.ExitCode -ne 0) { throw "Windows Installer exit: $($result.ExitCode)" }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\OpenQZ Controller\Initialize.ps1" -Master https://panel.example.com
+```
+
+MSI 注册 `openqz-host-controller` 服务和 Hyper-V 通信服务。初始化脚本限制 `state` 目录仅 SYSTEM 和 Administrators 可访问，生成 GuestService 证书，按配对结果创建 `hyperv.json`，启动服务并设为自动启动。已有手动安装的同名服务时，请先备份原目录并规划迁移。
+
+## 主控确认
+
+1. 保持宿主机终端打开，进入主控管理台的「宿主机 → 添加宿主机」。
+2. 在 5 分钟内输入终端显示的六位码，提交后等终端显示宿主机 ID 和服务启动结果。配对超时可重新运行安装脚本或 Windows 初始化入口。
+3. 刷新宿主机列表，确认节点在线，核对宿主机名称、地区和线路。首次配置的管理清单为空；在开放开通业务前配置存储、镜像和网络，按需绑定已有 VM。
+
+| 项目 | PVE | Hyper-V |
+| --- | --- | --- |
+| 状态目录 | `/var/lib/openqz-pve` | `%ProgramFiles%\OpenQZ Controller\state` |
+| 程序 | `/opt/openqz-pve/controller` | `%ProgramFiles%\OpenQZ Controller\openqz-controller.exe` |
+| 原生通道：控制 / 救援 / 文件 / 注册 | VSOCK 48123 / 48124 / 48125 / 48126 | HVSocket 47123 / 47124 / 47125 / 47126 |
+| 资源配置 | 下方 PVE 配置示例 | [存储池、网卡和 VM 绑定](../Controller/hyperv.example.json) |
+
+原生通道端口与来宾模板保持一致。修改宿主机配置后重启对应服务。配置示例中的主机名、磁盘路径和资源 ID 请换成本机值。Guest 首次注册和制模见 [模板教程](templates.md)。
+
+### PVE 开通资源示例
+
+首次安装默认创建空清单。先用 `pvesm status` 确认支持 VM 磁盘的存储 ID，在集群内预留一段独占 VMID，并在节点创建模板目录。备份 `/var/lib/openqz-pve/pve.json`，将下例 `provision` 合并到原文件，保留本机 `node`、`machines` 以及已有配置。
+
+```json
+{"node":"pve","machines":[],"provision":{"first":19100,"last":19149,"store":"local-lvm","templates":"/var/lib/openqz-pve/templates","cpuModel":"kvm64"}}
+```
+
+执行 `chmod 600 /var/lib/openqz-pve/pve.json` 和 `systemctl restart openqz-pve`，检查节点在线，并在宿主机控制台设置网络、存储及镜像。
+
+## 日常维护
+
+PVE 使用 `systemctl status openqz-pve` 和 `journalctl -u openqz-pve -n 50`。Windows 使用 `Get-Service openqz-host-controller`，在事件查看器「Windows 日志 → 应用程序」查看 `openqz-host-controller`。若服务已启动但主控显示离线，检查主控证书、反向代理 WebSocket 和主控绑定状态。
+
+升级前请停服并对整个状态目录做受限备份，包括 `identity.json`、`pki`、两份配置和数据库。PVE 解压新版后运行 `./install.sh`；Windows 安装更高版本的 MSI，再运行 **OpenQZ Controller Setup**。两端都会复用已有身份和配置。Windows 卸载 MSI 会移除服务并保留状态目录。
+
+主控仅更换域名时，先停服，执行以下对应平台的命令验证同一主控的绑定并更新地址，再启动服务：
+
+```bash
+/opt/openqz-pve/controller managed -platform pve -home /var/lib/openqz-pve -master https://new.example.com change-master
+```
+
+```powershell
+$dir = "$env:ProgramFiles\OpenQZ Controller"
+& "$dir\openqz-controller.exe" managed -home "$dir\state" -master https://new.example.com change-master
+```
+
+如需建立全新绑定，先备份状态目录，在原主控选择「解绑」并停止宿主机服务。把对应命令末尾的 `-master https://new.example.com change-master` 换成 `unbind`，执行后再按首次安装步骤配对。新绑定会使用独立的资源账本，已有实例应先安排迁移。
+
+## 从源码构建
+
+构建机准备 Python 3.11+、Node.js 22.12+、Go 1.26。Windows 构建 MSI 另需 .NET SDK 8 或更高版本，脚本会在临时目录安装 WiX 4.0.6。仓库根目录执行，两个目标各自编译 `Controller/panelweb`，在同一工作区请依次运行。
+
+```text
+python Deploy/controller/build.py pve --version v0.0.1 --out dist
+python Deploy/controller/build.py hyperv --version v0.0.1 --out dist
+```
+
+第一条可在 Linux 或 Windows 上运行；第二条在 Windows 上运行。版本格式为 `X.Y.Z` 或 `vX.Y.Z`，范围遵循 MSI 的 `255.255.65535` 上限。发行物位于 `dist/`。

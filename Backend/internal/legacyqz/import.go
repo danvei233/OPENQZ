@@ -16,6 +16,7 @@ type Report struct {
 	Source   map[string]int `json:"source"`
 	Imported map[string]int `json:"imported"`
 	Warnings []string       `json:"warnings"`
+	Mode     string         `json:"mode,omitempty"`
 }
 
 func (r *Report) Warnf(format string, args ...any) {
@@ -42,6 +43,15 @@ type Batch struct {
 }
 
 func Prepare(tables map[string][]map[string]string, report *Report) (Batch, error) {
+	return prepare(tables, report, false)
+}
+
+// PrepareForMaster keeps the installation's own administrator and access policy.
+func PrepareForMaster(tables map[string][]map[string]string, report *Report) (Batch, error) {
+	return prepare(tables, report, true)
+}
+
+func prepare(tables map[string][]map[string]string, report *Report, installed bool) (Batch, error) {
 	report.Source, report.Imported = map[string]int{}, map[string]int{}
 	for table, rows := range tables {
 		report.Source[table] = len(rows)
@@ -71,11 +81,13 @@ func Prepare(tables map[string][]map[string]string, report *Report) (Batch, erro
 	if b.Recovery, b.Rules, err = buildAncillary(tables, report, b.Nodes, b.Instances); err != nil {
 		return b, err
 	}
-	if b.Admins, b.Roles, err = buildAccounts(tables, report); err != nil {
+	if installed {
+		report.Warnf("Keeping installed administrator and site settings. Legacy administrator accounts and roles stay in the archive.")
+	} else if b.Admins, b.Roles, err = buildAccounts(tables, report); err != nil {
 		return b, err
 	}
-	if len(tables["user"]) > 0 {
-		return b, fmt.Errorf("%d legacy customer accounts require a separately verified credential migration", len(tables["user"]))
+	if b.Customers, err = buildCustomers(tables["user"], report); err != nil {
+		return b, err
 	}
 	b.Site = master.DefaultSiteSettings()
 	for _, row := range tables["config"] {
@@ -103,6 +115,40 @@ func Prepare(tables map[string][]map[string]string, report *Report) (Batch, erro
 }
 
 var legacyAdminName = regexp.MustCompile(`^[\pL\pN][\pL\pN_.-]{0,62}$`)
+var customerName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
+
+func buildCustomers(rows []map[string]string, report *Report) ([]master.Customer, error) {
+	ids, names := map[string]bool{}, map[string]bool{}
+	customers := make([]master.Customer, 0, len(rows))
+	for _, row := range rows {
+		id := row["id"]
+		if !legacyPositiveID(id) || ids[id] {
+			return nil, fmt.Errorf("legacy customers contain a missing or duplicate ID")
+		}
+		ids[id] = true
+		name := strings.ToLower(strings.TrimSpace(row["username"]))
+		if !customerName.MatchString(name) {
+			name = "legacy-" + id
+			report.Warnf("Customer %s: unsupported login name replaced with %s", id, name)
+		}
+		if names[name] {
+			return nil, fmt.Errorf("legacy customer %s: duplicate normalized username", id)
+		}
+		names[name] = true
+		display := strings.TrimSpace(row["nickname"])
+		if display == "" || len(display) > 160 {
+			display = name
+		}
+		customers = append(customers, master.Customer{
+			ID: ID("customer", id), Username: name, DisplayName: display, Disabled: true,
+			DisableInstanceLogin: row["status"] != "normal" && row["status"] != "1",
+		})
+	}
+	if len(customers) > 0 {
+		report.Warnf("Customer accounts are disabled. Review ownership, reset passwords and enable accounts before customer login.")
+	}
+	return customers, nil
+}
 
 func legacyAccountTime(value string) *time.Time {
 	zone := time.FixedZone("Asia/Shanghai", 8*3600)

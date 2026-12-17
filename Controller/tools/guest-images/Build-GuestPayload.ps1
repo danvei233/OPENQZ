@@ -13,7 +13,9 @@ try {
         $env:GOOS = $platform
         $transport = if ($platform -eq 'windows') { 'hyperv' } else { 'vsock' }
         $remotePort = if ($platform -eq 'windows') { 3389 } else { 22 }
+        $fileRoot = if ($platform -eq 'windows') { 'C:/Program Files/OpenQZGuest/files' } else { '/opt/openqz-guest/files' }
         @("transport = `"$transport`"", 'control_port = 47123', 'enrollment_port = 47126', 'rescue_port = 47124',
+          "file_root = `"$fileRoot`"", 'file_port = 47125',
           "rescue_ports = [$remotePort, 80, 443]", 'allow_exec = true', 'allow_terminal = true') |
             Set-Content -Encoding ASCII -LiteralPath (Join-Path $root "$platform-guest.toml")
         $suffix = if ($platform -eq 'windows') { '.exe' } else { '' }

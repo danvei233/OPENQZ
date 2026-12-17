@@ -2,6 +2,14 @@
 
 基于 Go 和 Vue 的 QZ 云主机主控，包含管理台、MMUI 用户台、节点协议适配和独立数据存储。
 
+## 从发行包开始
+
+先读 [完整安装与使用手册](docs/getting-started.md)。Linux x86_64 解压 `OpenQZ-Master-linux-amd64.tar.gz`，进入 `openqz-master` 运行 `./start.sh`，访问 `http://127.0.0.1:8080/install`，填写终端显示的一次性安装码。安装后从 `/admin/` 进入管理台，`/` 进入 MMUI。保管 `openqz.json` 和配套数据库。
+
+- 全新业务：[安装 PVE / Hyper-V 被控并配对](docs/controller-install.md) → [制作 Guest 模板](docs/templates.md) → [配置资源和开通首台实例](docs/getting-started.md)。
+- 现有业务：[一键导入轻舟记录](docs/legacy-import.md) 保留旧控制器，先于添加新宿主机执行。选择切换时，再使用 [单台接管工具包](docs/adoption.md) 逐台核对。
+- 发布维护：[GitHub Actions、构建与发行](docs/release.md)。
+
 ## 项目目录
 
 | 路径 | 用途 |
@@ -10,7 +18,7 @@
 | `Backend/internal/master` | 实例、节点、授权、资源目录、到期策略等业务用例 |
 | `Backend/internal/store` | SQLite、MySQL、PostgreSQL 持久化适配 |
 | `Backend/internal/qz` | QZ KVM、Hyper-V 节点及回调协议 |
-| [`Controller`](Controller/README.md) | 新宿主机控制器：功能清单、架构设计、插件契约和开发骨架 |
+| [`Controller`](Controller/README.md) | 新宿主机控制器：Hyper-V、Proxmox VE、GuestService、控制台及插件 |
 | `Frontend/admin` | 基于 Whbbit1999/shadcn-vue-admin 的管理台，源码随仓库一起检出 |
 | `Frontend/portal` | 从本地 MMUI 完整复制并适配的用户台 |
 | `Frontend/remote-ui` | Web RDP、VNC 和 SSH 会话界面，构建时同步到用户台 |
@@ -22,7 +30,7 @@
 | [Hyper-V 在线接管手册](docs/hyperv-online-handoff.md) | 轻舟存量接管、Windows 在线补装 Guest、R620 例外和回滚 |
 | [MMUI 网页控制台方案](docs/mmui-web-console.md) | Hyper-V VMConnect、PVE noVNC、交互设计和验收目标 |
 
-## 启动服务
+## 开发环境 / 原环境变量部署
 
 完整构建使用 Go 1.26、Node.js 22.15 及以上、npm、Python 3 和管理台 `package.json` 指定的 pnpm。Go 模块通过相对路径引用本仓库的共享代码，请保留目录结构。
 
@@ -54,6 +62,9 @@ go run ./cmd/openqz
 | `OPENQZ_ADMIN_PASSWORD` | 初始管理员密码 |
 | `OPENQZ_PUBLIC_URL` | QZ 节点可访问的主控根地址 |
 | `OPENQZ_ADDR` | API 监听地址，默认 `127.0.0.1:8080` |
+| `OPENQZ_ENABLE_HOST_CONTROL` | 新被控服务；网页安装默认开启，原环境变量部署需显式设为 `true` |
+| `OPENQZ_CONFIG` | 网页安装配置路径，默认 `./openqz.json` |
+| `OPENQZ_STATIC_DIR` | 合并后的前端目录（发布包 `web`） |
 | `OPENQZ_SITE_IMAGE_DIR` | 站点图片保存目录，默认 `./uploads/site` |
 | `OPENQZ_LOG_DIR` | 主控运行日志专用目录，默认 `./logs`，文件名 `openqz.log` |
 | `OPENQZ_LOG_FILE_MB` | 主控、被控分别设置单个文件上限，默认 4 MiB |
@@ -132,7 +143,7 @@ QZ 回调地址为 `POST /api/callback/index`，也兼容 `/api/callback` 和 `/
 
 管理台覆盖控制台、多工作区、实例开通与配置、批量操作、管理员、权限组、客户、节点、资源目录、IP 管理、到期规则、任务、日志和站点设置。用户台保留 MMUI 页面及 Ant Design Vue，接入监控、电源、重装、VNC、ISO、密码、时间、快照、备份及网络规则。
 
-裸金属、虚拟主机和数据库托管功能已移除。上级主控接口、旧数据转换按此前约定另行实施。两台真实节点的验收结果及已知问题见 `docs/FEATURE_INVENTORY.md`。
+裸金属、虚拟主机和数据库托管功能已移除。轻舟业务数据可用独立的 Legacy 工具导入。两台真实节点的验收结果及已知问题见 `docs/FEATURE_INVENTORY.md`。
 
 第三方来源与许可证见 `docs/THIRD_PARTY_NOTICES.md`。
 

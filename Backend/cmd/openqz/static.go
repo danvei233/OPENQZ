@@ -48,6 +48,14 @@ func (s staticSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.URL.Path
+	if p == "/install" || p == "/install/" {
+		if r.Method == http.MethodGet {
+			http.Redirect(w, r, "/admin/", http.StatusSeeOther)
+		} else {
+			http.Error(w, "已完成安装", http.StatusConflict)
+		}
+		return
+	}
 	if p == "/api" || strings.HasPrefix(p, "/api/") || p == "/host-console" || strings.HasPrefix(p, "/host-console/") {
 		s.api.ServeHTTP(w, r)
 		return
