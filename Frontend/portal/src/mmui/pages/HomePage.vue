@@ -697,11 +697,15 @@
             <a-tag class="dashboard-page__reinstall-quota">{{ reinstallQuotaText }}</a-tag>
           </div>
 
-          <a-spin v-if="reinstallStep === 0 && reinstallImagesLoading" tip="正在加载线路镜像" />
+          <div v-if="reinstallStep === 0" class="dashboard-page__reinstall-source">
+            <span>{{ managedReinstall ? '宿主机模板 · 仅列出与当前系统兼容的模板' : '轻舟 · 线路镜像' }}</span>
+            <a-button type="link" size="small" :loading="reinstallImagesLoading" @click="loadReinstallOptions">刷新列表</a-button>
+          </div>
+          <a-spin v-if="reinstallStep === 0 && reinstallImagesLoading" tip="正在加载可用镜像" />
           <a-alert v-else-if="reinstallStep === 0 && reinstallImagesError" :message="reinstallImagesError" type="error" show-icon>
             <template #action><a-button size="small" @click="loadReinstallOptions">重新加载</a-button></template>
           </a-alert>
-          <a-empty v-else-if="reinstallStep === 0 && !reinstallFamilies.length" description="当前线路暂无符合实例配置的可用镜像" />
+          <a-empty v-else-if="reinstallStep === 0 && !reinstallFamilies.length" :description="managedReinstall ? '当前宿主机暂无兼容的系统模板' : '当前线路暂无符合实例配置的可用镜像'" />
           <div v-else-if="reinstallStep === 0" class="dashboard-page__reinstall-picker">
             <div class="dashboard-page__reinstall-family-list" aria-label="系统类型">
               <button
@@ -741,8 +745,14 @@
                   @click="selectedReinstallOption = option"
                 >
                   <span>
+                    <template v-if="managedReinstall && option.includes(' · ')">
+                      <strong>{{ option.split(' · ')[0] }}</strong>
+                      <small class="template-file">{{ option.split(' · ').slice(1).join(' · ') }}</small>
+                    </template>
+                    <template v-else>
                     <strong>{{ option }}</strong>
                     <small>{{ activeReinstallFamily?.description || '选择后设置登录密码' }}</small>
+                    </template>
                   </span>
                   <CheckCircleFilled v-if="option === selectedReinstallOption" />
                 </button>
@@ -1145,6 +1155,7 @@ const isAnyPowerActionLoading = computed(() => (
 ));
 const remoteHost = computed(() => splitHostPort(String(store.host.remoteAddress || ''), '').host || '-');
 const reinstallQuotaText = computed(() => store.pages?.reinstall?.quota || '0/0');
+const managedReinstall = computed(() => store.host.controllerVersion === '新的');
 const reinstallFamilies = computed(() => (
   Array.isArray(store.pages?.reinstall?.cards) ? store.pages.reinstall.cards : []
 ));
@@ -1639,7 +1650,7 @@ async function loadReinstallOptions() {
     selectedReinstallOption.value = reinstallFamilies.value[0]?.options?.[0] || '';
   } catch (error) {
     if (version !== reinstallRequestVersion) return;
-    reinstallImagesError.value = error instanceof Error ? error.message : '加载线路镜像失败';
+    reinstallImagesError.value = error instanceof Error ? error.message : '加载可用镜像失败';
   } finally {
     if (version === reinstallRequestVersion) reinstallImagesLoading.value = false;
   }
@@ -4000,6 +4011,18 @@ onBeforeUnmount(() => {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+.dashboard-page__reinstall-source {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--mmui-text-soft);
+  font-size: var(--mmui-font-size-caption);
+}
+.dashboard-page__reinstall-option small.template-file {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .dashboard-page__reinstall-option .anticon {
   color: var(--mmui-accent-blue);
   font-size: var(--mmui-font-size-body);

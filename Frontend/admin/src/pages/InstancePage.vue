@@ -144,8 +144,41 @@ async function perform(action) {
   }
 }
 
+const reinstallImages = ref([])
+const loadingImages = ref(false)
+const managed = computed(() => Boolean(Number(instance.value?.controllerHostId)))
+watch([reinstallOpen, () => props.instanceId, managed], async ([open, id], _, onCleanup) => {
+  Object.assign(reinstallForm, { os: '', osType: '', osPassword: '' })
+  reinstallImages.value = []
+  loadingImages.value = false
+  if (!open || !managed.value)
+    return
+  let active = true
+  onCleanup(() => {
+    active = false
+  })
+  loadingImages.value = true
+  error.value = ''
+  try {
+    const rows = await props.api.instanceImages(id)
+    if (!active)
+      return
+    reinstallImages.value = rows || []
+    if (!reinstallImages.value.length)
+      error.value = '当前宿主机暂无兼容的系统模板。'
+  }
+  catch (failure) {
+    if (active)
+      error.value = failure.message
+  }
+  finally {
+    if (active)
+      loadingImages.value = false
+  }
+})
+
 async function reinstall() {
-  if (saving.value)
+  if (saving.value || (managed.value && !reinstallImages.value.some(row => row.fileName === reinstallForm.os && row.osType === reinstallForm.osType)))
     return
   saving.value = true
   error.value = ''
@@ -598,12 +631,12 @@ onUnmounted(() => clearInterval(migrationTimer))
   </Dialog>
   <Dialog v-model:open="reinstallOpen" title="重装系统" :busy="saving">
     <form class="dialog-form" @submit.prevent="reinstall">
-      <OsFields :model-value="reinstallForm" @update:model-value="Object.assign(reinstallForm, $event)" />
-      <Feedback :error="error" />
+      <OsFields v-if="!loadingImages" :managed="managed" :images="reinstallImages" :model-value="reinstallForm" @update:model-value="Object.assign(reinstallForm, $event)" />
+      <Feedback :error="error" :loading="loadingImages" />
       <div class="dialog-actions">
         <Button variant="outline" :disabled="saving" @click="reinstallOpen = false">
           取消
-        </Button><Button type="submit" :disabled="saving">
+        </Button><Button type="submit" :disabled="saving || (managed && !reinstallForm.os)">
           {{ saving ? '正在提交…' : '提交重装任务' }}
         </Button>
       </div>

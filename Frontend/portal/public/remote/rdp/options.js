@@ -3,7 +3,7 @@
 // generated ones of the same kind, so a hand-written /gfx:... never meets a generated /gfx.
 (function (root) {
   "use strict";
-  const DEFAULTS = Object.freeze({ audio: true, mic: false, camera: false, clipboard: true, codec: "auto", strategy: "recommended", scale: "auto", screens: "separate" });
+  const DEFAULTS = Object.freeze({ audio: true, mic: false, camera: false, clipboard: true, codec: "auto", strategy: "quality", scale: "auto", screens: "separate" });
   // the Custom list a fresh page starts from (Least data's), kept apart from DEFAULTS: it matters
   // only while Video is Custom
   // what each kind of option looks like on the command line (FreeRDP accepts / + -)
@@ -123,13 +123,9 @@
     const s = normalize(settings), list = listOf(s, env);
     return !!list && gfx(list, env) === null;
   }
-  // Save bandwidth: tell the server the link is slow (it drops wallpaper, themes and
-  // animations) and offer the strongest bulk compression. Reduce server load: a LAN link and
-  // no bulk compression, so the server compresses nothing beyond the video codec.
+  // All managed sessions advertise a fast link, including saved slow-link presets.
   const STRATEGIES = {
-    recommended: [],
     quality: [["network", "/network:lan"]],
-    bandwidth: [["network", "/network:broadband-low"], ["compression", "+compression"], ["compression", "/compression-level:2"]],
     server: [["network", "/network:lan"], ["compression", "-compression"]],
   };
   function normalize(s) {

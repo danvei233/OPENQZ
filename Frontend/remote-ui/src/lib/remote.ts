@@ -14,6 +14,7 @@ declare global {
   interface Window {
     oqz: {
       info?: { protocol: Protocol; name: string; direct?: string }
+      compatGraphics?: boolean
       traffic: { rx: number; tx: number; lastRx: number }
       state: State
       route?: string

@@ -38,6 +38,21 @@ test('pending video copy can stall even when the receive queue is empty', () => 
   assert.equal(simulate(t => ({ copy: t, messages: t })), null)
 })
 
+test('detect frozen graphics despite regular incoming packets, including a stalled input loop', () => {
+  const activity = t => ({ messages: t, actions: Math.floor(Math.max(0, t - 150) / 4), sent: t * 10 })
+  assert.deepEqual(simulate(activity, 200), [166, 'graphics'])
+  assert.deepEqual(simulate(t => ({ ...activity(t), sent: 0 }), 200), [166, 'graphics'])
+  assert.equal(simulate(t => ({ ...activity(t), paints: Math.floor(t / 9) }), 200), null)
+  assert.equal(simulate(t => ({ ...activity(t), paints: null }), 200), null)
+  assert.equal(simulate(t => ({ messages: t, actions: Math.min(t, 3) }), 220), null)
+})
+
+test('a decoder accepting new input without producing any more frames stalls independently of network traffic', () => {
+  assert.deepEqual(simulate(t => ({ videoInput: t, videoOutput: 1, messages: t, paints: t })), [14, 'decoder'])
+  assert.equal(simulate(t => ({ videoInput: t, videoOutput: Math.floor(t / 4) })), null)
+  assert.equal(simulate(t => ({ videoInput: Math.min(t, 4), videoOutput: 1 })), null)
+})
+
 async function session(hash, storage = new Map()) {
   const sockets = [], requests = [], timers = new Map()
   const document = new EventTarget()
@@ -101,6 +116,16 @@ test('high bandwidth requests LAN graphics without disabling compression or over
   const resolve = (strategy, extra) => Array.from(context.FreeRDPOptions.resolve({ strategy }, extra, {}))
   assert.ok(resolve('quality').includes('/network:lan'))
   assert.ok(!resolve('quality').includes('-compression'))
-  assert.ok(!resolve('recommended').some(arg => arg.startsWith('/network:')))
+  for (const preference of [undefined, 'recommended', 'bandwidth']) assert.ok(resolve(preference).includes('/network:lan'))
   assert.deepEqual(resolve('quality', '/network:auto').filter(arg => arg.startsWith('/network:')), ['/network:auto'])
+})
+
+test('decoder recovery requests a fresh session with compatibility graphics only for this reconnect', async () => {
+  const a = await session('#' + 'a'.repeat(43))
+  a.engine.recover('decoder')
+  a.timers.get(900)()
+  const b = await session(a.location.hash)
+  assert.equal(b.requests[0]['X-Remote-Resume'], '1')
+  assert.equal(b.engine.compatGraphics, true)
+  assert.equal(a.engine.compatGraphics, false)
 })

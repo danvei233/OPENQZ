@@ -114,7 +114,7 @@
                 <strong>{{ host.osName || '-' }}</strong>
               </div>
               <div class="system-page__overview-row">
-                <span>可选镜像</span>
+                <span>{{ host.controllerVersion === '新的' ? '宿主机兼容模板' : '线路镜像' }}</span>
                 <strong>{{ imageCatalogStatus || `${reinstallOptionCount} 个` }}</strong>
               </div>
               <div class="system-page__overview-row">
@@ -751,7 +751,7 @@ async function reloadIsoOptions() {
 }
 
 async function loadReinstallCatalog() {
-  if (imageCatalogStatus.value === '加载中' || reinstallOptionCount.value) return;
+  if (imageCatalogStatus.value === '加载中') return;
   imageCatalogStatus.value = '加载中';
   try {
     await store.refreshReinstallOptions();

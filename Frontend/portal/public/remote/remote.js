@@ -5,7 +5,8 @@
   const NativeSocket = window.WebSocket
   const launch = location.hash.slice(1)
   const relay = launch.startsWith('relay:')
-  const resume = relay || launch.startsWith('resume:')
+  const compatGraphics = launch.startsWith('compat:')
+  const resume = compatGraphics || relay || launch.startsWith('resume:')
   const traffic = { rx: 0, tx: 0, lastRx: 0 }
   let continuation = '', used = false, exiting = false, hiddenAt = 0, retryTimer, liveSince = 0
   let pendingRetry
@@ -15,7 +16,7 @@
     clearTimeout(retryTimer)
     closeTransport()
     // Reload the protocol engine, including its WASM workers, in the same tab.
-    history.replaceState(null, '', location.pathname + (path === 'relay' ? '#relay:' : '#resume:') + continuation)
+    history.replaceState(null, '', location.pathname + (path === 'relay' ? '#relay:' : path === 'compat' ? '#compat:' : '#resume:') + continuation)
     location.reload()
   }
   function retry(message = '连接中断，正在恢复…', path) {
@@ -183,10 +184,10 @@
   }
   window.WebSocket = RemoteSocket
   const oqz = window.oqz = {
-    reopen, resume, traffic,
+    reopen, resume, traffic, compatGraphics,
     recover(reason) {
       if (exiting || document.hidden || state.phase !== 'desktop' || !navigator.onLine) return
-      const detail = {decoder:'视频帧复制停滞', reader:'远程画面读取停滞', writer:'发送队列阻塞', silent:'多次操作未收到响应'}[reason]
+      const detail = {graphics:'多次操作后画面仍未更新', decoder:'视频解码停滞，改用兼容图形', reader:'远程画面读取停滞', writer:'发送队列阻塞', silent:'多次操作未收到响应'}[reason]
       // Only timestamps survive the reload. Never persist the grant or replay input.
       try {
         const key = 'oqz.recovery'
@@ -194,7 +195,7 @@
         if (attempts.length >= 2) return this.failed(`${detail}，请检查网络后重新连接`)
         sessionStorage.setItem(key, JSON.stringify([...attempts, Date.now()]))
       } catch { /* storage may be disabled */ }
-      retry(`${detail}，正在恢复…`, ['silent', 'writer'].includes(reason) && this.route === '节点直连' ? 'relay' : undefined)
+      retry(`${detail}，正在恢复…`, reason === 'decoder' ? 'compat' : ['silent', 'writer'].includes(reason) && this.route === '节点直连' ? 'relay' : undefined)
     },
     get state() { return state },
     get canRetry() { return !!continuation },

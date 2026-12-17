@@ -376,7 +376,7 @@ test('maps OpenQZ instance data and submits authenticated power and reinstall ac
     if (path.endsWith('/isos')) return Response.json({ items: ['installer.iso'] })
     if (path.endsWith('/images')) return Response.json([
       { id: 'ubuntu', name: 'Ubuntu 24.04', fileName: 'Ubuntu-24.04', osType: 'ubuntu', family: 'Ubuntu' },
-      { id: 'windows', name: 'Windows Server 2022', fileName: 'Windows-2022', osType: 'windows', family: 'Windows' },
+      { id: 'media-8073849221376656916', name: 'Windows Server 2022', fileName: 'windows2022-guest.qcow2', osType: 'windows', family: 'Windows' },
     ])
     if (path.endsWith('/iso') || path.endsWith('/boot-order')) return Response.json({ ok: true })
     if (path.includes('/recovery-points/')) return Response.json([])
@@ -444,18 +444,18 @@ test('maps OpenQZ instance data and submits authenticated power and reinstall ac
   await openqzAdapter.dashboard.powerAction('poweroff')
   assert.deepEqual(await openqzAdapter.dashboard.refreshReinstallOptions(), [
     { title: 'Ubuntu', options: ['Ubuntu 24.04'] },
-    { title: 'Windows', options: ['Windows Server 2022'] },
+    { title: 'Windows', options: ['Windows Server 2022 · windows2022-guest.qcow2'] },
   ])
   assert.equal((await openqzAdapter.dashboard.refreshState()).status, '运行中')
   await assert.rejects(openqzAdapter.dashboard.reinstallSystem({ image: 'Unlinked Image', password: 'secret123' }), /可用镜像/)
   await openqzAdapter.dashboard.reinstallSystem({ image: 'Ubuntu 24.04', password: 'secret123' })
-  await openqzAdapter.dashboard.reinstallSystem({ image: 'Windows Server 2022', password: 'secret123' })
+  await openqzAdapter.dashboard.reinstallSystem({ image: 'Windows Server 2022 · windows2022-guest.qcow2', password: 'secret123' })
   const actions = calls.filter(({ path }) => path.endsWith('/actions'))
   assert.deepEqual(actions.map(({ body }) => body), [
     { action: 'start' },
     { action: 'poweroff' },
     { action: 'reinstall', os: 'Ubuntu-24.04', osType: 'ubuntu', osPassword: 'secret123' },
-    { action: 'reinstall', os: 'Windows-2022', osType: 'windows', osPassword: 'secret123' },
+    { action: 'reinstall', os: 'windows2022-guest.qcow2', osType: 'windows', osPassword: 'secret123' },
   ])
   assert.ok(actions.every(({ headers }) => headers.Authorization === 'Bearer portal-token'))
 })

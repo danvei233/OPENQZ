@@ -359,6 +359,7 @@ class SessionVideoDecoder {
       output: frame => {
         if (decoder !== this.decoder) return frame.close();
         this.firstKey = null;
+        Module.oqzVideoOutput++;
         this.started = true;
         this.callbacks.output(frame);
       },
@@ -387,6 +388,7 @@ class SessionVideoDecoder {
     return true;
   }
   decode(chunk) {
+    Module.oqzVideoInput++;
     if (this.prefer && !this.started && chunk.type === 'key') this.firstKey = chunk;
     try { this.decoder.decode(chunk); }
     catch (error) { if (!this.firstKey || !this.prefer || !this.fallback()) throw error; }
@@ -584,9 +586,7 @@ $("codecList").addEventListener("drop", (e) => {
 });
 $("codecList").addEventListener("dragend", () => { dragged = null; });
 const STRATEGY_HINTS = {
-  recommended: { i18n: "hint.strategyRecommended", text: "The client and the server choose." },
   quality: { i18n: "hint.strategyQuality", text: "Request a LAN profile with normal compression. Uses more data on fast-changing screens." },
-  bandwidth: { i18n: "hint.strategyBandwidth", text: "For slow links: the server sends less (no wallpaper or animations) and compresses more, which costs it more CPU." },
   server: { i18n: "hint.strategyServer", text: "For a busy server: it compresses less and sends more data instead." },
 };
 // with the toolbar's All screens, on a computer with more than one screen
@@ -624,7 +624,7 @@ function updateSessionText() {
     : t("set.changed", "Changed from the recommended settings. ");
   const label = (name, value) => document.querySelector(`input[name=${name}][value="${value}"]`).parentElement.textContent.trim();
   $("sessionSummary").textContent = over.length ? t("set.custom", "custom") : !changed ? t("set.recommendedSummary", "recommended") :
-    list([s.codec !== "auto" && label("codec", s.codec), s.strategy !== "recommended" && label("strategy", s.strategy),
+    list([s.codec !== "auto" && label("codec", s.codec), s.strategy !== "quality" && label("strategy", s.strategy),
      s.scale !== "auto" && t("set.scaleSummary", "scale " + label("scale", s.scale), { scale: label("scale", s.scale) }),
      s.screens !== "separate" && label("screens", s.screens),
      !s.audio && t("set.noSound", "no sound"), s.mic && t("set.micSummary", "microphone"), s.camera && t("set.cameraSummary", "camera"), !s.clipboard && t("set.noClipboard", "no clipboard")].filter(Boolean));
@@ -800,6 +800,7 @@ function moduleConfig() {
   const m = {
   // Keep the WASM destination alive until the real copy completes. A stalled
   // frame is recovered with the entire engine, never by recycling its buffer.
+  oqzVideoInput: 0, oqzVideoOutput: 0,
   oqzCopies: new Set(),
   oqzTrackCopy(p) {
     this.oqzCopies.add(p);
@@ -2648,10 +2649,11 @@ async function connect(againPassword = null, retrying = false) {
     }
     noPassword.asked = false;
     const session = readSession();
-    // The default hardware-friendly preset keeps AVC420 and the classic
-    // graphics codecs available. Explicit user codec selections take priority.
-    if (session.codec === 'auto' && window.oqz.video.preferHardware && Object.values(probes).some(c => hardware(c))) {
-      session.codec = 'cpu';
+    // Keep the full negotiated codec list. Hardware preference only affects
+    // VideoDecoder configuration; forcing the CPU preset also removed AVC444.
+    if (window.oqz.compatGraphics) {
+      session.codec = 'custom';
+      session.codecs = FreeRDPOptions.codecList([{ id: 'progressive', on: true }, { id: 'rfx', on: true }]);
     }
     // his fault 2 (2026-12-12): no codec ticked is never sent as anything (there is no "no codec" in
     // /gfx); Connect says so, and the list's note offers Default order (renderCodecs)
@@ -2944,7 +2946,10 @@ function deadTick() {
     return;
   }
   if (deadWatch.socket !== s) Object.assign(deadWatch, { socket: s, watch: window.freerdpDeadWatch.create() });
+  const codes = codecReading();
   const dead = deadWatch.watch.tick({ now: performance.now(), messages: s.messages, actions: deadWatch.actions,
+    videoInput: Module.oqzVideoInput, videoOutput: Module.oqzVideoOutput,
+    paints: codes && window.freerdpCodecStats.paints(codes),
     copy: Module.oqzCopies?.values().next().value,
     pending: s.oqzPending || 0, read: s.oqzRead || 0, sent: window.oqz.traffic.tx, buffered: s.bufferedAmount });
   if (dead) window.oqz.recover(dead.reason);

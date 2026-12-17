@@ -138,7 +138,8 @@ const choices = computed(() => availableNodes.value.flatMap(n => [
 ]).sort((a, b) => Number(!!b.host) - Number(!!a.host)))
 const selectedHost = computed(() => controllers.value.find(h => String(h.id) === controllerId.value))
 const availableImages = computed(() => {
-  if (controllerId.value) return managedMedia.value
+  if (controllerId.value)
+    return managedMedia.value
   const ids = new Set((line.value?.imageIds || []).map(businessId))
   return images.value.filter(image =>
     ids.has(businessId(image.id)) && !image.disabled && /^[a-z0-9][\w.-]{0,159}$/i.test(image.fileName || '')
@@ -146,11 +147,17 @@ const availableImages = computed(() => {
     .sort((a, b) => Number(a.sort ?? 0) - Number(b.sort ?? 0))
 })
 const image = computed(() => availableImages.value.find(item => matchId(item, businessId(imageId.value))))
-const imageGroups = computed(() => Object.entries(osFamilies).map(([key, family]) => ({
-  key,
-  ...family,
-  images: availableImages.value.filter(item => item.osType === key),
-})).filter(group => group.images.length).sort((a, b) => a.name.localeCompare(b.name)))
+const imageGroups = computed(() => {
+  const groups = new Map()
+  for (const item of availableImages.value) {
+    const name = (controllerId.value && item.family) || osFamilies[item.osType]?.name || 'Linux'
+    const key = name.toLowerCase()
+    if (!groups.has(key))
+      groups.set(key, { key, name, path: osFamilies[key]?.path, images: [] })
+    groups.get(key).images.push(item)
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name))
+})
 const activeImageGroup = computed(() => imageGroups.value.find(group => group.key === imageFamily.value) || imageGroups.value[0])
 const templates = computed(() => [...products.value].sort((a, b) => Number(Boolean(b.provisioningDefault)) - Number(Boolean(a.provisioningDefault))))
 const product = computed(() => products.value.find(item => matchId(item, productId.value)))
@@ -170,7 +177,8 @@ const overview = computed(() => [
 const hostResources = ref(null)
 const gib = bytes => Number.isFinite(bytes) ? `${Number((bytes / 2 ** 30).toFixed(2))} GiB` : '—'
 const capacity = computed(() => {
-  if (!controllerId.value) return nodeCapacity(node.value, monitor.value)
+  if (!controllerId.value)
+    return nodeCapacity(node.value, monitor.value)
   const host = hostResources.value
   return { cpu: host?.logicalCPU, memory: host?.memory / 2 ** 30, disk: null, bandwidth: null }
 })
@@ -181,7 +189,33 @@ const usage = computed(() => [
   { key: 'bandwidth', label: '带宽', value: form.value.configuration.bandwidth, unit: 'Mbps' },
 ].map(item => ({ ...item, total: capacity.value[item.key], percent: capacityShare(item.value, capacity.value[item.key]) })))
 const reloadHost = ref(0)
+const refreshingTemplates = ref(false)
+const templateError = ref('')
+let templateRequest = 0
+async function refreshTemplates() {
+  const request = ++templateRequest
+  refreshingTemplates.value = true
+  templateError.value = imageId.value = imageFamily.value = ''
+  managedMedia.value = []
+  completed.value.delete(2)
+  try {
+    const rows = await props.api.hostTemplates(controllerId.value)
+    if (request === templateRequest)
+      managedMedia.value = rows || []
+  }
+  catch (error) {
+    if (request === templateRequest)
+      templateError.value = error.message || '宿主机模板读取失败'
+  }
+  finally {
+    if (request === templateRequest)
+      refreshingTemplates.value = false
+  }
+}
 watch([controllerId, reloadHost], async ([id], _, onCleanup) => {
+  templateRequest++
+  refreshingTemplates.value = false
+  templateError.value = ''
   imageId.value = imageFamily.value = networkId.value = poolId.value = hostError.value = ''
   managedMedia.value = managedPools.value = managedNetworks.value = []
   hostResources.value = null
@@ -195,10 +229,12 @@ watch([controllerId, reloadHost], async ([id], _, onCleanup) => {
   try {
     // Capacity is advisory; a slow host sample should never block the catalog.
     props.api.hostQuery(id, { action: 'host' }).then((r) => {
-      if (current && r.state === 'succeeded') hostResources.value = r.result
+      if (current && r.state === 'succeeded')
+        hostResources.value = r.result
     }).catch(() => {})
     const [catalog, storage, networks] = await Promise.all(['templates', 'storage.pools', 'network.catalog'].map(async (action) => {
-      if (action === 'templates') return props.api.hostTemplates(id)
+      if (action === 'templates')
+        return props.api.hostTemplates(id)
       const reply = await props.api.hostQuery(id, { action })
       if (reply.state !== 'succeeded')
         throw new Error(reply.error || '读取宿主机配置失败')
@@ -210,8 +246,10 @@ watch([controllerId, reloadHost], async ([id], _, onCleanup) => {
     managedPools.value = [...new Map(storage.filter(row => row.provisionable !== false && !row.error && row.available > 0 && !['备份', '快照', '数据盘'].includes(row.poolName)).map(row => [row.poolId, row])).values()]
     poolId.value = String(managedPools.value[0]?.poolId || '')
     managedNetworks.value = networks
-    if (!managedPools.value.length) throw new Error('当前宿主机暂无可用的系统存储池。')
-    if (!networks.some(item => ['nat', 'public'].includes(item.role))) throw new Error('请先在宿主机配置共享或独立 IP 网络。')
+    if (!managedPools.value.length)
+      throw new Error('当前宿主机暂无可用的系统存储池。')
+    if (!networks.some(item => ['nat', 'public'].includes(item.role)))
+      throw new Error('请先在宿主机配置共享或独立 IP 网络。')
     if (!matchingNetworks.value.length && networks.some(item => item.role === 'public'))
       selectMode('public')
     networkId.value = String(matchingNetworks.value[0]?.id || '')
@@ -225,7 +263,10 @@ watch([controllerId, reloadHost], async ([id], _, onCleanup) => {
       loadingHost.value = false
   }
 })
-watch(networkId, id => { if (controllerId.value && id) loadAddresses() })
+watch(networkId, (id) => {
+  if (controllerId.value && id)
+    loadAddresses()
+})
 watch([nodeId, controllerId], async ([id, host], _, onCleanup) => {
   monitor.value = null
   if (!id || host || !props.api.nodeMonitor)
@@ -302,9 +343,13 @@ async function loadCatalog() {
   loadingCatalog.value = true
   catalogError.value = ''
   try {
-    const [lineRows, nodeRows, productRows, hostRows] = await Promise.all([props.api.listResources('lines'), props.api.nodes(), props.api.listResources('products'),
-      props.api.managedHosts && props.api.hostQuery ? props.api.managedHosts().catch((e) => { if (e.status === 404) return []; throw e }) : [],
-    ])
+    const [lineRows, nodeRows, productRows, hostRows] = await Promise.all([props.api.listResources('lines'), props.api.nodes(), props.api.listResources('products'), props.api.managedHosts && props.api.hostQuery
+      ? props.api.managedHosts().catch((e) => {
+          if (e.status === 404)
+            return []
+          throw e
+        })
+      : []])
     controllers.value = hostRows || []
     lines.value = lineRows || []
     nodes.value = nodeRows || []
@@ -414,14 +459,20 @@ function applyNetworkLimits() {
 }
 
 watch([nodeId, controllerId], async ([id, host], _, onCleanup) => {
-  if (!id || host || images.value.length) return
+  if (!id || host || images.value.length)
+    return
   let active = true
-  onCleanup(() => { active = false })
+  onCleanup(() => {
+    active = false
+  })
   try {
     const rows = await props.api.listResources('images')
-    if (active) images.value = rows || []
-  } catch (error) {
-    if (active) catalogError.value = error.message
+    if (active)
+      images.value = rows || []
+  }
+  catch (error) {
+    if (active)
+      catalogError.value = error.message
   }
 })
 
@@ -434,13 +485,14 @@ function selectLine(id) {
   imageFamily.value = ''
   completed.value.delete(2)
   const first = choices.value[0]
-  if (first?.host && !first.host.online) selectNode('')
+  if (first?.host && !first.host.online)
+    selectNode('')
   else selectNode(first?.id, first?.host)
 }
 
 function selectImageFamily(group) {
   imageFamily.value = group.key
-  if (image.value?.osType !== group.key)
+  if (!group.images.includes(image.value))
     imageId.value = businessId(group.images[0]?.id)
 }
 
@@ -453,8 +505,8 @@ function selectNode(id, host) {
   controllerId.value = nextHost
   networkId.value = ''
   mode.value = 'nat'
-  if (!image.value)
-    imageId.value = ''
+  imageId.value = imageFamily.value = ''
+  completed.value.delete(2)
   form.value.configuration = { ...configurationDefaults(), bandwidth: form.value.configuration.bandwidth }
   applyLineLimits()
   saveError.value = ''
@@ -726,27 +778,31 @@ async function save() {
                       </button>
                     </div>
                     <div v-if="controllerId" class="form-grid mt-4">
-                        <Feedback :error="hostError" :loading="loadingHost" />
-                        <Button v-if="hostError" variant="outline" size="sm" @click="reloadHost++">重试读取宿主机</Button>
-                        <label class="field">系统存储池
-                          <NativeSelect v-model="poolId" :disabled="loadingHost || saving">
-                            <option v-for="pool in managedPools" :key="pool.poolId" :value="String(pool.poolId)">{{ pool.poolName }}</option>
-                          </NativeSelect>
-                        </label>
-                        <label class="field">网络类型
-                          <NativeSelect :model-value="mode" :disabled="saving" @change="selectMode($event.target.value)">
-                            <option value="nat" :disabled="!managedNetworks.some(n => n.role === 'nat')">共享 IP</option><option value="public" :disabled="!managedNetworks.some(n => n.role === 'public')">独立 IP</option>
-                          </NativeSelect>
-                        </label>
-                        <label class="field">虚拟网络
-                          <NativeSelect v-model="networkId" :disabled="loadingHost || saving">
-                            <option v-for="network in matchingNetworks" :key="network.id" :value="String(network.id)">{{ network.name }} · {{ network.switch }}</option>
-                          </NativeSelect>
-                        </label>
-                        <div class="col-span-full text-sm text-muted-foreground" role="status">
-                          {{ addressError || addressUnavailable || (loadingAddresses ? '正在获取地址…' : candidates ? (mode === 'nat' ? `${matchingNetworks.find(n => String(n.id) === networkId)?.ipSource === 'line' ? '继承线路' : '自定义'} · ${candidates.cidr} · 可用 ${candidates.natAvailable}` : `可用独立 IP ${candidates.publicAvailable}`) : '') }}
-                          <Button v-if="networkId" variant="outline" size="sm" :disabled="loadingAddresses" @click="loadAddresses(true)">刷新 IP</Button>
-                        </div>
+                      <Feedback :error="hostError" :loading="loadingHost" />
+                      <Button v-if="hostError" variant="outline" size="sm" @click="reloadHost++">
+                        重试读取宿主机
+                      </Button>
+                      <label class="field">系统存储池
+                        <NativeSelect v-model="poolId" :disabled="loadingHost || saving">
+                          <option v-for="pool in managedPools" :key="pool.poolId" :value="String(pool.poolId)">{{ pool.poolName }}</option>
+                        </NativeSelect>
+                      </label>
+                      <label class="field">网络类型
+                        <NativeSelect :model-value="mode" :disabled="saving" @change="selectMode($event.target.value)">
+                          <option value="nat" :disabled="!managedNetworks.some(n => n.role === 'nat')">共享 IP</option><option value="public" :disabled="!managedNetworks.some(n => n.role === 'public')">独立 IP</option>
+                        </NativeSelect>
+                      </label>
+                      <label class="field">虚拟网络
+                        <NativeSelect v-model="networkId" :disabled="loadingHost || saving">
+                          <option v-for="network in matchingNetworks" :key="network.id" :value="String(network.id)">{{ network.name }} · {{ network.switch }}</option>
+                        </NativeSelect>
+                      </label>
+                      <div class="col-span-full text-sm text-muted-foreground" role="status">
+                        {{ addressError || addressUnavailable || (loadingAddresses ? '正在获取地址…' : candidates ? (mode === 'nat' ? `${matchingNetworks.find(n => String(n.id) === networkId)?.ipSource === 'line' ? '继承线路' : '自定义'} · ${candidates.cidr} · 可用 ${candidates.natAvailable}` : `可用独立 IP ${candidates.publicAvailable}`) : '') }}
+                        <Button v-if="networkId" variant="outline" size="sm" :disabled="loadingAddresses" @click="loadAddresses(true)">
+                          刷新 IP
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -803,7 +859,14 @@ async function save() {
                 <h3 tabindex="-1" class="provision-title">
                   <span class="section-icon"><Monitor /></span>操作系统
                 </h3>
-                <p v-if="!activeImageGroup" class="picker-empty">
+                <div v-if="controllerId" class="picker-heading">
+                  <strong>{{ selectedHost?.name }} · 宿主机模板（{{ availableImages.length }}）</strong>
+                  <Button type="button" variant="outline" size="sm" :disabled="loadingHost || refreshingTemplates || saving" @click="refreshTemplates">
+                    <RefreshCw />刷新模板
+                  </Button>
+                </div>
+                <Feedback v-if="controllerId && (loadingHost || refreshingTemplates || templateError || hostError)" :loading="loadingHost || refreshingTemplates" :error="templateError || hostError" />
+                <p v-else-if="!activeImageGroup" class="picker-empty">
                   {{ controllerId ? '当前宿主机暂无可用的 Guest 系统模板。' : node ? '该线路暂无可用镜像。' : '请先选择线路和节点。' }}
                 </p>
                 <div v-else class="provision-picker image-picker">
@@ -813,7 +876,8 @@ async function save() {
                     </div>
                     <button v-for="group in imageGroups" :key="group.key" type="button" class="choice-card" :aria-pressed="activeImageGroup.key === group.key" :disabled="saving" @click="selectImageFamily(group)">
                       <span class="choice-icon os-icon" :data-family="group.key">
-                        <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                        <HardDrive v-if="!group.path && group.key !== 'windows'" />
+                        <svg v-else viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
                           <path v-if="group.path" :d="group.path" />
                           <template v-else>
                             <rect x="3" y="4" width="8" height="7" rx=".9" /><rect x="13" y="4" width="8" height="7" rx=".9" />
@@ -830,7 +894,7 @@ async function save() {
                       <span class="picker-label">具体系统</span><strong>{{ activeImageGroup.name }}</strong>
                     </div>
                     <button v-for="item in activeImageGroup.images" :key="item.id" type="button" class="choice-card" :aria-pressed="matchId(item, imageId)" :disabled="saving" @click="imageId = businessId(item.id)">
-                      <span class="choice-copy"><strong>{{ item.name }}</strong><small v-if="item.limitCpu || item.limitMemoryMB || item.limitMemory">最低 {{ item.limitCpu || '—' }} 核 · {{ Number(item.limitMemoryMB ?? Number(item.limitMemory || 0) * 1024) / 1024 || '—' }} GB 内存</small></span>
+                      <span class="choice-copy"><strong>{{ item.name }}</strong><small v-if="controllerId" class="break-all">{{ item.fileName }}</small><small v-if="item.limitCpu || item.limitMemoryMB || item.limitMemory">最低 {{ item.limitCpu || '—' }} 核 · {{ Number(item.limitMemoryMB ?? Number(item.limitMemory || 0) * 1024) / 1024 || '—' }} GB 内存</small></span>
                       <span class="choice-check"><Check /></span>
                     </button>
                   </div>
@@ -952,7 +1016,9 @@ async function save() {
                   <div><dt>其中关机预配</dt><dd>{{ gib(hostResources.offMemory) }}</dd></div>
                   <div><dt>申请后合计</dt><dd>{{ gib(hostResources.allocatedMemory + form.memoryGB * 2 ** 30) }}</dd></div>
                 </dl>
-                <p v-if="controllerId && hostResources?.freeMemory < form.memoryGB * 2 ** 30" class="mb-3 text-sm text-amber-600 dark:text-amber-400">当前物理可用内存低于本次申请，开机可能失败。</p>
+                <p v-if="controllerId && hostResources?.freeMemory < form.memoryGB * 2 ** 30" class="mb-3 text-sm text-amber-600 dark:text-amber-400">
+                  当前物理可用内存低于本次申请，开机可能失败。
+                </p>
                 <div class="usage-grid">
                   <div v-for="item in usage.filter(metric => !controllerId || ['cpu', 'memory'].includes(metric.key))" :key="item.key" :data-metric="item.key" class="usage-item" :title="item.total ? `${item.value} / ${item.total} ${item.unit}` : '宿主机容量暂无数据'">
                     <div class="usage-ring" :style="{ '--share': `${Math.min(item.percent ?? 0, 100)}%` }">

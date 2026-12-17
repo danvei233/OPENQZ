@@ -12,11 +12,15 @@ const fit = ref(0)
 const clock = ref('')
 const rates = ref('采样中')
 const received = ref('等待数据')
+const frameAge = ref('等待更新')
+let lastFrame = 0
 let rx = 0, tx = 0
 let last: number | undefined, timestamp = 0, timer = 0
 function update() {
   if (document.hidden) {
     timestamp = 0
+    lastFrame = 0
+    frameAge.value = '等待更新'
     last = undefined
     return
   }
@@ -27,9 +31,13 @@ function update() {
   const data = engine.traffic
   if (data) {
     const elapsed = now - timestamp
-    const mbps = (bytes: number) => (bytes * 0.008 / elapsed).toFixed(2)
+    const rate = (bytes: number) => {
+      const kbps = bytes * 8 / elapsed
+      if (kbps < 1) return `${bytes ? Math.max(1, Math.round(kbps * 125)) : 0} B/s`
+      return kbps < 1000 ? `${kbps.toFixed(1)} Kbps` : `${(kbps / 1000).toFixed(2)} Mbps`
+    }
     rates.value = timestamp && elapsed > 0 && data.rx >= rx && data.tx >= tx
-      ? `↓ ${mbps(data.rx - rx)} ↑ ${mbps(data.tx - tx)} Mbps` : '采样中'
+      ? `↓ ${rate(data.rx - rx)} ↑ ${rate(data.tx - tx)}` : '采样中'
     received.value = data.lastRx ? `${Math.floor((now - data.lastRx) / 1000)} 秒前` : '等待数据'
     rx = data.rx
     tx = data.tx
@@ -40,6 +48,8 @@ function update() {
     sample.value = { decoder: '暂时无法读取' }
   }
   const frames = sample.value.frames
+  if (frames != null && last != null && frames > last) lastFrame = now
+  if (lastFrame) frameAge.value = `${Math.floor((now - lastFrame) / 1000)} 秒前`
   fps.value = frames != null && last != null && frames >= last && now > timestamp
     ? ((frames - last) * 1000 / (now - timestamp)).toFixed(1) : '—'
   timestamp = now
@@ -67,15 +77,16 @@ onUnmounted(() => clearInterval(timer))
     <span>图形编码</span><span>{{ sample.codec || '等待画面' }}</span>
     <template v-if="engine.video">
       <span>硬解能力</span><span>{{ engine.video.support() }}</span>
-      <span>解码策略</span><span>{{ engine.video.preferHardware ? '硬解优先' : '浏览器默认' }}</span>
+      <span>解码策略</span><span>{{ engine.compatGraphics ? '兼容图形（自动恢复）' : engine.video.preferHardware ? '硬解优先' : '浏览器默认' }}</span>
     </template>
     <span>解码方式</span><span>{{ sample.decoder }}</span>
     <template v-if="sample.acceleration">
       <span>实际加速</span><span>{{ sample.acceleration }}</span>
     </template>
     <template v-if="sample.rtt"><span>往返延迟</span><span>{{ sample.rtt }} ms</span></template>
-    <template v-if="sample.kbps"><span>RDP 估算带宽</span><span>{{ (sample.kbps / 1000).toFixed(2) }} Mbps</span></template>
+    <template v-if="sample.kbps"><span>RDP 链路估算</span><span>{{ (sample.kbps / 1000).toFixed(2) }} Mbps</span></template>
     <span>会话实时收发</span><span>{{ rates }}</span>
+    <template v-if="sample.frames != null"><span>画面更新</span><span>{{ frameAge }}</span></template>
     <span>最后收包</span><span>{{ received }} · {{ clock }}</span>
   </aside>
 </template>

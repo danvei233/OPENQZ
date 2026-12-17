@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 
 import InstanceBatchActions from '../src/pages/InstanceBatchActions.vue'
 import InstancesPage from '../src/pages/InstancesPage.vue'
+import OsFields from '../src/pages/OsFields.vue'
 
 const dialog = { props: ['open', 'title'], template: '<section v-if="open" role="dialog" :aria-label="title"><slot name="header-actions" /><slot /></section>' }
 const permissions = ['instances.read', 'instances.write', 'nodes.read', 'resources.read']
@@ -362,7 +363,6 @@ it('ignores stale address requests and asks for a new selection if an explicit a
   wrapper.unmount()
 })
 
-
 it('isolates legacy and managed guests and binds provisioning to the exact resource node', async () => {
   const api = {
     instances: async () => [{ id: 1, nodeId: 31, name: 'old-guest' }, { id: 2, nodeId: 31, controllerHostId: 1, name: 'new-guest' }],
@@ -372,7 +372,7 @@ it('isolates legacy and managed guests and binds provisioning to the exact resou
       { id: 2, platform: 'kvm', name: 'different', nodeId: 32, lineId: 41, online: true },
     ],
     listResources: async (kind: string) => kind === 'lines' ? [{ id: 41, name: 'test-line' }] : [],
-    hostTemplates: vi.fn().mockResolvedValue([{ id: 'media-92', name: 'Managed Debian 12', fileName: 'debian12-guest.qcow2', osType: 'debian' }]),
+    hostTemplates: vi.fn().mockResolvedValue([{ id: 'media-92', name: 'Managed Debian 12', fileName: 'debian12-guest.qcow2', osType: 'debian' }, { id: 'media-93', name: 'Enterprise 10', family: 'AlmaLinux', fileName: 'almalinux10-guest.qcow2', osType: 'centos' }]),
     hostQuery: vi.fn(async (_id, { action }) => ({ state: 'succeeded', result: action === 'network.catalog' ? [{ id: 9, role: 'nat', ipSource: 'line' }] : action === 'storage.pools' ? [{ poolId: 10, available: 1 }] : { items: [] } })),
     instanceNetworkCandidates: vi.fn().mockResolvedValue({ cidr: '10.2.0.0/24', natAvailable: 88 }),
   }
@@ -394,8 +394,28 @@ it('isolates legacy and managed guests and binds provisioning to the exact resou
   expect(view.text()).toContain('matched')
   expect(view.text()).not.toContain('different')
   expect(api.hostTemplates).toHaveBeenCalledWith('1')
+  await view.findAll('button').find(b => b.text().includes('完整表单'))!.trigger('click')
+  expect(view.text()).toContain('AlmaLinux')
+  expect(view.text()).toContain('almalinux10-guest.qcow2')
+  await view.findAll('button').find(b => b.text().includes('Debian'))!.trigger('click')
   expect(view.text()).toContain('Managed Debian 12')
+  api.hostTemplates.mockResolvedValue([])
+  await view.findAll('button').find(b => b.text().includes('刷新模板'))!.trigger('click')
+  await flushPromises()
+  expect(view.text()).not.toContain('Managed Debian 12')
   expect(view.text()).toContain('10.2.0.0/24')
   expect(api.instanceNetworkCandidates).toHaveBeenCalledExactlyOnceWith(31, '1', '9')
+  w.unmount()
+})
+
+it('only accepts the host template and its actual OS type on managed reinstall', async () => {
+  const form = { os: '', osType: '', osPassword: '' }
+  const w = mount(OsFields, { props: { managed: true, modelValue: form, images: [{ id: 'media-8073849221376656916', name: 'Windows 10', fileName: 'windows10-guest.qcow2', osType: 'windows' }] } })
+  expect(w.find('input[pattern]').exists()).toBe(false)
+  expect(w.text()).toContain('windows10-guest.qcow2')
+  await w.get('select').setValue('media-8073849221376656916')
+  expect(form).toMatchObject({ os: 'windows10-guest.qcow2', osType: 'windows' })
+  await w.get('select').setValue('')
+  expect(form.os).toBe('')
   w.unmount()
 })

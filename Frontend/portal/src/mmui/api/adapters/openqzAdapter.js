@@ -84,6 +84,7 @@ export function createOpenQzAdapter({
 const root = `/api/v1/${mode === 'admin' ? 'admin' : 'portal'}`
 let currentPayload = null
 let reinstallImages = []
+let imageRequest = 0
 let networkResponse = null
 const rulePage = { port: 'port', firewall: 'strategy', domain: 'site' }
 
@@ -723,7 +724,7 @@ return {
       const id = getInstanceId()
       if (!id || !sameOpenQzId(currentPayload?.host?.id, id)) throw new Error('请先加载当前云主机。')
       const image = reinstallImages.find((option) => option.optionLabel === input.image)
-      if (!image) throw new Error('请从当前线路的可用镜像中选择系统。')
+      if (!image) throw new Error('请重新选择当前实例的可用镜像。')
       await postAction('reinstall', {
         os: image.fileName,
         osType: image.osType,
@@ -734,12 +735,16 @@ return {
     async refreshReinstallOptions() {
       const id = getInstanceId()
       if (!id || !sameOpenQzId(currentPayload?.host?.id, id)) throw new Error('请先加载当前云主机。')
+      const version = ++imageRequest
       const result = await request(`/instances/${encodeURIComponent(id)}/images`)
+      if (version !== imageRequest) throw new Error('镜像列表已更新，请使用最新列表。')
       if (!sameOpenQzId(getInstanceId(), id) || !sameOpenQzId(currentPayload?.host?.id, id)) throw new Error('当前实例已切换，请重新加载镜像。')
       const images = Array.isArray(result) ? result : []
       reinstallImages = images.map((image) => ({
         ...image,
-        optionLabel: images.filter((option) => option.name === image.name).length > 1
+        optionLabel: String(image.id).startsWith('media-')
+          ? `${image.name} · ${image.fileName}`
+          : images.filter((option) => option.name === image.name).length > 1
           ? `${image.name} (${image.fileName})`
           : image.name,
       }))

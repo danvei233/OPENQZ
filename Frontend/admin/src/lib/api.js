@@ -108,6 +108,7 @@ export function createAdminApi({ getToken, onExpired, fetcher = fetch }) {
     instances: () => request('/instances'),
     instanceNetworkCandidates: (nodeId, host, network) => request(`/instances/network-candidates?nodeId=${encodeURIComponent(nodeId)}${host && network ? `&hostId=${encodeURIComponent(host)}&networkId=${encodeURIComponent(network)}` : ''}`, { cache: 'no-store' }),
     createInstance: body => post('/instances', body),
+    instanceImages: id => request(`${instance(id)}/images`, { cache: 'no-store' }),
     instance: id => request(instance(id)),
     instanceCredentials: id => request(`${instance(id)}/credentials`, { cache: 'no-store' }),
     updateInstancePanelPassword: (id, password) => post(`${instance(id)}/panel-password`, { password }),
