@@ -16,15 +16,22 @@ func TestSitesShareListenersAndRoutePerRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var gateway webGateway
-	ports := func() uint16 {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
+	// Keep both gateway ports reserved while httptest allocates its own
+	// listeners. Closing each probe immediately lets a backend reuse it.
+	reserve := func() net.Listener {
+		l, err := net.Listen("tcp4", ":0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer l.Close()
-		return uint16(l.Addr().(*net.TCPAddr).Port)
+		t.Cleanup(func() { _ = l.Close() })
+		return l
 	}
-	a := webForward{HostPort: ports(), HTTPSHostPort: ports(), ID: 1, InstanceID: 100, Domain: "one.test"}
+	httpPort, httpsPort := reserve(), reserve()
+	a := webForward{
+		HostPort:      uint16(httpPort.Addr().(*net.TCPAddr).Port),
+		HTTPSHostPort: uint16(httpsPort.Addr().(*net.TCPAddr).Port),
+		ID:            1, InstanceID: 100, Domain: "one.test",
+	}
 	b := a
 	b.ID = 2
 	b.InstanceID = 200
@@ -40,6 +47,10 @@ func TestSitesShareListenersAndRoutePerRequest(t *testing.T) {
 		defer plain.Close()
 		secure := httptest.NewTLSServer(handler)
 		defer secure.Close()
+		if row.ID == a.ID {
+			_ = httpPort.Close()
+			_ = httpsPort.Close()
+		}
 		if err := gateway.publish(ctx, row, uint16(plain.Listener.Addr().(*net.TCPAddr).Port), uint16(secure.Listener.Addr().(*net.TCPAddr).Port)); err != nil {
 			t.Fatal(err)
 		}
