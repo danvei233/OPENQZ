@@ -9,7 +9,7 @@ git tag -a v1.0.0 -m 'OpenQZ 1.0.0' <已验收提交>
 git push origin v1.0.0
 ```
 
-源码构建先按 README 构建管理台、远程 UI、六种 CLI 和 MMUI，保留生成的 `dist`。在仓库根目录执行以下命令（Linux、Python 3.13、PowerShell 7、Go 1.26、Node 24、OpenSSL）：
+源码构建先按[开发文档的构建与验证步骤](development.md#构建与验证)构建管理台、远程 UI、六种 CLI 和 MMUI，保留生成的 `dist`。在仓库根目录执行以下命令（Linux、Python 3.13、PowerShell 7、Go 1.26、Node 24、OpenSSL）：
 
 ```bash
 python Deploy/controller/build.py pve --version 1.0.0 --out dist

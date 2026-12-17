@@ -23,7 +23,21 @@ cd openqz-master
 ./start.sh
 ```
 
-主控默认只监听回环地址。在个人电脑打开 `ssh -L 8080:127.0.0.1:8080 用户@主控服务器`，保持连接，浏览器进入 `http://127.0.0.1:8080/install`。终端启动输出有一次性安装码，进程重启后重新生成。填写被控可达的主控 HTTPS 根地址、管理员和密码。单机评估可以先用本地地址，后面停服修改 `openqz.json` 的 `publicURL`。选择 SQLite 即可在本机生成数据库。点安装，等待管理台启动，使用刚设置的账号登录 `/admin/`。客户入口为 `/`。
+### 打开 `/install`
+
+1. 在启动终端找到**一次性安装码**，保持主控运行。安装前重启会生成新码。
+2. 主控默认只监听回环地址。如果主控在远程服务器上，在个人电脑另开终端运行 `ssh -N -L 8080:127.0.0.1:8080 用户@主控服务器`，保持连接。浏览器访问 [http://127.0.0.1:8080/install](http://127.0.0.1:8080/install)。
+3. 输入安装码和被控可达的主控 HTTPS 根地址，例如 `https://panel.example.com`。单机评估可保留本地地址，接入被控前停服修改 `openqz.json` 的 `publicURL` 并重启。
+4. 选择数据库。SQLite 自动创建本地数据库，使用 MySQL 或 PostgreSQL 时按下方说明准备空库。输入管理员账号和密码，点击**安装并创建管理员**。
+5. 点击**进入管理台**，在 `/admin/` 使用刚创建的账号登录。客户从 `/` 登录。安装完成后，访问 `/install` 会转到 `/admin/`。
+
+### 安装后生成的文件
+
+`./start.sh` 会切换到脚本所在目录。向导在这里自动写入 `openqz.json`，重启直接读取。若设置了 `OPENQZ_CONFIG`，配置写到指定位置。SQLite 的 `openqz.db` 与配置文件放在同一目录。
+
+`openqz.json` 包含 `dbDriver`（数据库类型）、`dbDSN`（连接串或数据库路径）、`storageKey`（加密密钥）和 `publicURL`（主控地址）。**请限制配置文件的读取权限，并与数据库一起备份。** 管理员密码以哈希形式保存在数据库里。`config.toml` 是实例 CLI `oqc` 的可选本机配置，首次安装主控时无需准备。
+
+### 生产环境使用 systemd
 
 生产环境推荐将解压目录固定为 `/opt/openqz-master` 后再安装。首次安装会保存 SQLite 的绝对路径。首次部署 systemd 示例（root 执行，主控使用专用用户）：
 
@@ -39,9 +53,14 @@ systemctl enable --now openqz
 journalctl -u openqz -n 10 --no-pager
 ```
 
-按上面步骤打开 `/install`。`/etc/openqz.env` 可选，每行 `变量名=值`，例如 `OPENQZ_ADDR=127.0.0.1:8080`。安装后的默认配置为工作目录的 `openqz.json`，可通过 `OPENQZ_CONFIG` 指定路径。已有全环境变量部署继续使用原存储密钥、管理员、DB 和站点配置。
+从 `journalctl` 输出复制安装码，按上面步骤打开 `/install`。示例安装路径下的主控配置为 `/opt/openqz-master/openqz.json`。`/etc/openqz.env` 可选，每行 `变量名=值`，例如 `OPENQZ_ADDR=127.0.0.1:8080`。若已有部署设置了 `OPENQZ_STORAGE_KEY`，主控优先使用原环境变量配置并跳过向导。
 
-**数据库选择**：MySQL 或 PostgreSQL 先建独立空库，使用有建表、索引、修改表和读写权限的专用账号。示例 `user:password@tcp(127.0.0.1:3306)/openqz?charset=utf8mb4` 或 `postgres://user:password@db.example.com:5432/openqz?sslmode=verify-full`，URL 的密码特殊字符须百分号编码。数据库无需向公网开放。请备份 `openqz.json`，其中保存了数据库凭据和节点数据加密密钥。首次管理员密码仅保存哈希。
+### 外部数据库
+
+MySQL 或 PostgreSQL 先建独立空库，使用有建表、索引、修改表和读写权限的专用账号。数据库只需对主控可达。连接串示例：
+
+- MySQL：`user:password@tcp(127.0.0.1:3306)/openqz?charset=utf8mb4`
+- PostgreSQL：`postgres://user:password@db.example.com:5432/openqz?sslmode=verify-full`，URL 中密码的特殊字符需做百分号编码。
 
 ## 3. HTTPS 与被控配对
 
