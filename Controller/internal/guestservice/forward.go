@@ -284,10 +284,24 @@ func listenForward(fixedPort uint16) (*net.TCPListener, *net.UDPConn, error) {
 }
 
 func listenForwardIP(fixedPort uint16, ip net.IP) (*net.TCPListener, *net.UDPConn, error) {
-	// Hyper-V reserves large contiguous TCP ranges. Ask TCP for a usable
-	// ephemeral port first, then claim that number for UDP as well.
+	// Hyper-V can reserve different, contiguous ranges for TCP and UDP.
+	// Alternate the allocator so consecutive TCP ports inside a large UDP
+	// reservation do not consume the entire retry budget.
 	var last error
-	for range 32 {
+	for attempt := range 32 {
+		if fixedPort == 0 && attempt%2 == 1 {
+			udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
+			if err != nil {
+				return nil, nil, err
+			}
+			tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip, Port: udp.LocalAddr().(*net.UDPAddr).Port})
+			if err == nil {
+				return tcp, udp, nil
+			}
+			udp.Close()
+			last = err
+			continue
+		}
 		tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip, Port: int(fixedPort)})
 		if err != nil {
 			return nil, nil, err
