@@ -161,4 +161,32 @@ jobs:
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$VERSION" dist/* --verify-tag --repo "$GITHUB_REPOSITORY" --title "OpenQZ $VERSION" --generate-notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          if [[ "$(gh api "$repo/commits/$VERSION" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $VERSION no longer points to this build"
+            exit 1
+          fi
+          if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release create "$VERSION" dist/* --verify-tag --repo "$GITHUB_REPOSITORY" --title "OpenQZ $VERSION" --generate-notes
+            exit 0
+          fi
+
+          # Preserve the existing release and never mix files from different builds.
+          release=$(gh api "$repo/releases/tags/$VERSION")
+          missing=()
+          for file in dist/OpenQZ-* dist/SHA256SUMS; do
+            name=$(basename "$file")
+            digest=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | (.digest // "unknown")' <<<"$release")
+            if [[ -z "$digest" ]]; then
+              missing+=("$file")
+            elif [[ "$digest" != "sha256:$(sha256sum "$file" | cut -d' ' -f1)" ]]; then
+              echo "::error::Cannot verify existing $name against this build"
+              exit 1
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload "$VERSION" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
+          fi
