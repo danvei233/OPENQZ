@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -81,8 +82,12 @@ func TestGuestCSREnrollmentIsBoundToRecordedVMAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	config, ledger := fixture(t)
-	native := NativeGuest{service: service, ledger: ledger, config: config, issuer: issuer}
 	peer := config.Instances[0].VMID
+	if runtime.GOOS == "linux" {
+		config.VSOCK = map[string]string{peer: "101"}
+		peer = "101"
+	}
+	native := NativeGuest{service: service, ledger: ledger, config: config, issuer: issuer}
 	createCSR := func() []byte {
 		t.Helper()
 		_, privateKey, err := ed25519.GenerateKey(rand.Reader)
@@ -118,7 +123,7 @@ func TestGuestCSREnrollmentIsBoundToRecordedVMAndIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if guest.ID != config.Instances[0].ID || guest.ProviderRef != config.Instances[0].Key().ProviderRef {
+	if guest.Peer != peer || guest.ID != config.Instances[0].ID || guest.ProviderRef != config.Instances[0].Key().ProviderRef {
 		t.Fatalf("enrollment resolved unexpected instance identity: %+v", guest)
 	}
 	_, repeated, err := native.EnrollGuest(ctx, peer, csr, issuer)

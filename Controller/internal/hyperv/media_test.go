@@ -35,7 +35,15 @@ func TestMediaCatalogRegistersStableVHDXIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved != path {
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.Stat(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(got, want) {
 		t.Fatalf("resolved template path %q, want %q", resolved, path)
 	}
 }
