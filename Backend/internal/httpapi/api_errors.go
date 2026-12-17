@@ -60,6 +60,14 @@ var requestErrors = []errorMapping{
 }
 
 func writeError(c *gin.Context, err error) {
+	status, code, message := classifyError(err)
+	if status == http.StatusInternalServerError {
+		_ = c.Error(err)
+	}
+	apiFailure(c, status, code, message)
+}
+
+func classifyError(err error) (int, string, string) {
 	for _, m := range requestErrors {
 		if errors.Is(err, m.cause) {
 			code := m.code
@@ -67,8 +75,7 @@ func writeError(c *gin.Context, err error) {
 			if errors.As(err, &reason) {
 				code = reason.ErrorCode()
 			}
-			apiFailure(c, m.status, code, domain.Message(err.Error()))
-			return
+			return m.status, code, domain.Message(err.Error())
 		}
 	}
 	var detail interface{ NodeDiagnostic() string }
@@ -88,14 +95,11 @@ func writeError(c *gin.Context, err error) {
 			if m.cause == domain.ErrHostOffline {
 				message += "，请联系管理员检查宿主机与主控的连接。"
 			}
-			apiFailure(c, m.status, m.code, message)
-			return
+			return m.status, m.code, message
 		}
 	}
 	if diagnostic != "" {
-		apiFailure(c, http.StatusBadGateway, "NODE_ERROR", diagnostic)
-		return
+		return http.StatusBadGateway, "NODE_ERROR", diagnostic
 	}
-	_ = c.Error(err)
-	apiFailure(c, http.StatusInternalServerError, "INTERNAL_ERROR", domain.ErrService.Error())
+	return http.StatusInternalServerError, "INTERNAL_ERROR", domain.ErrService.Error()
 }

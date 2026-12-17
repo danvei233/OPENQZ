@@ -211,6 +211,9 @@ func (s *Store) importLegacy(ctx context.Context, batch legacyqz.Batch, report *
 		if err := verifyLegacyImport(tx, batch, report); err != nil {
 			return err
 		}
+		if err := saveLightboatIDs(tx, batch.ExternalIDs); err != nil {
+			return err
+		}
 		return tx.Create(&settingRow{Key: legacyImportMarker, ValueJSON: "true"}).Error
 	})
 }

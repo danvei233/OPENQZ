@@ -18,6 +18,7 @@ import (
 	"openqz/host-protocol/rotatelog"
 	"openqz/internal/hostcontrol"
 	"openqz/internal/httpapi"
+	"openqz/internal/lightboat"
 	"openqz/internal/managednode"
 	"openqz/internal/master"
 	"openqz/internal/qz"
@@ -104,6 +105,23 @@ func run() error {
 		client = managedClient
 	}
 	service := master.New(repository, client)
+	if key := os.Getenv("OPENQZ_LIGHTBOAT_API_KEY"); key != "" && !mode.readOnly {
+		if len(key) < 24 || strings.TrimSpace(key) != key {
+			log.Print("小黑财务接口已关闭：OPENQZ_LIGHTBOAT_API_KEY 至少 24 字节且首尾须无空格")
+		} else {
+			var hosts lightboat.Hosts
+			var placement lightboat.Placement
+			if managedClient != nil {
+				hosts, placement = config.HostControl, managedClient
+			}
+			config.Lightboat, err = lightboat.New(context.Background(), service, repository, hosts, placement)
+			if err != nil {
+				log.Printf("小黑财务接口已关闭：%v", err)
+			} else {
+				config.LightboatKey = key
+			}
+		}
+	}
 	handler := mode.guard(httpapi.New(service, config))
 	siteDir := strings.TrimSpace(os.Getenv("OPENQZ_STATIC_DIR"))
 	if !fromEnv && siteDir == "" {

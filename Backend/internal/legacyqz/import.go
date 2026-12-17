@@ -29,6 +29,7 @@ func ID(kind, old string) string {
 }
 
 type Batch struct {
+	ExternalIDs     map[string][]string `json:"-"`
 	Nodes           []master.Node
 	Instances       []master.Instance
 	Tasks           []master.Task
@@ -62,6 +63,7 @@ func prepare(tables map[string][]map[string]string, report *Report, installed bo
 		}
 	}
 	var b Batch
+	b.ExternalIDs = ExternalIDs(tables)
 	var err error
 	if b.Nodes, err = buildNodes(tables, report); err != nil {
 		return b, err
@@ -112,6 +114,23 @@ func prepare(tables map[string][]map[string]string, report *Report, installed bo
 		report.Imported[resource.Kind]++
 	}
 	return b, nil
+}
+
+// Keep the original numbers, including numbers of archived machines. Their
+// archive keys are one-way hashes and cannot be inverted after import.
+func ExternalIDs(tables map[string][]map[string]string) map[string][]string {
+	out := make(map[string][]string)
+	for kind, table := range map[string]string{
+		"instance": "host_vps", "lines": "servers_line", "areas": "servers_area",
+		"images": "servers_image_config", "products": "product",
+	} {
+		for _, row := range tables[table] {
+			if master.ValidBusinessID(row["id"]) {
+				out[kind] = append(out[kind], row["id"])
+			}
+		}
+	}
+	return out
 }
 
 var legacyAdminName = regexp.MustCompile(`^[\pL\pN][\pL\pN_.-]{0,62}$`)

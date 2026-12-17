@@ -14,11 +14,14 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"openqz/internal/hostcontrol"
+	"openqz/internal/lightboat"
 	"openqz/internal/master"
 	"openqz/internal/qz"
 )
 
 type Config struct {
+	Lightboat             *lightboat.Service
+	LightboatKey          string
 	CallbackPublicKey     []byte
 	CallbackMaxSkew       time.Duration
 	Now                   func() time.Time
@@ -60,6 +63,7 @@ func New(service *master.Service, config Config) http.Handler {
 	server := &Server{service: service, config: config, panels: panelSessions{entries: make(map[string]panelSession)}}
 	router := gin.New()
 	router.Use(gin.Recovery(), server.limitBody())
+	server.lightboatRoutes(router)
 	router.NoRoute(func(c *gin.Context) {
 		apiFailure(c, http.StatusNotFound, "ROUTE_NOT_FOUND", "接口未找到")
 	})

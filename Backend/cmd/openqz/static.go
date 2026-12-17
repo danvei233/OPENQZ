@@ -56,7 +56,7 @@ func (s staticSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if p == "/api" || strings.HasPrefix(p, "/api/") || p == "/host-console" || strings.HasPrefix(p, "/host-console/") {
+	if p == "/api" || strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/index.php/api/cloud/") || p == "/host-console" || strings.HasPrefix(p, "/host-console/") {
 		s.api.ServeHTTP(w, r)
 		return
 	}

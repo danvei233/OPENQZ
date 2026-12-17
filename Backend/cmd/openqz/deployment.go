@@ -61,6 +61,13 @@ func (m deploymentMode) guard(api http.Handler) http.Handler {
 				return
 			}
 		}
+		route := strings.TrimSuffix(p, "/")
+		if m.blockDelete && r.Method == http.MethodPost && (route == "/index.php/api/cloud/delete" || route == "/api/cloud/delete") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":0,"msg":"当前部署已禁用删除云主机"}`))
+			return
+		}
 		if m.blockDelete && r.Method == http.MethodDelete && adminInstance && len(parts) == 6 {
 			writeDeploymentError(w, `{"error":"当前部署已禁用删除云主机"}`)
 			return

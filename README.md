@@ -108,6 +108,7 @@ ssh -N -L 8080:127.0.0.1:8080 user@server.example.com
 | 目标 | 工具与说明 |
 | --- | --- |
 | 导入轻舟数据，继续使用旧被控 | [Legacy 迁移工具](docs/legacy-import.md) · 先预检，再导入 |
+| 接入小黑财务，继续管理已售主机 | [配置自带的轻舟插件](docs/lightboat.md) · 主控启用密钥、旧编号补录与联调 |
 | 将已有 VM 交给新被控 | [Adoption 接管工具包](docs/adoption.md) · 人工或 AI 逐台核对和接管 |
 | 制作 Windows / Linux 模板 | [GuestInjector](docs/templates.md) · Hyper‑V VHDX 与 PVE QCOW2 |
 | 部署、升级和恢复 | [主控使用手册](docs/getting-started.md) · [被控安装与维护](docs/controller-install.md) |

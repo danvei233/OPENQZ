@@ -670,6 +670,16 @@ func (s *Service) create(ctx context.Context, i Instance, osPassword, panelPassw
 	return s.dispatchWithNetworkAllocation(ctx, Principal{Kind: "admin"}, n, i, op, true, allocation)
 }
 func (s *Service) Act(ctx context.Context, p Principal, id string, op Operation) (Task, error) {
+	return s.act(ctx, p, id, op, 0)
+}
+
+// ActWithWait lets short-lived clients receive the persisted task if the node
+// needs longer to shut down. Validation and task creation are always synchronous.
+func (s *Service) ActWithWait(ctx context.Context, p Principal, id string, op Operation, wait time.Duration) (Task, error) {
+	return s.act(ctx, p, id, op, wait)
+}
+
+func (s *Service) act(ctx context.Context, p Principal, id string, op Operation, wait time.Duration) (Task, error) {
 	switch op.Action {
 	case "start", "stop", "restart", "poweroff":
 	case "lock", "unlock", "recreate":
@@ -771,7 +781,7 @@ func (s *Service) Act(ctx context.Context, p Principal, id string, op Operation)
 			n.Options = options
 		}
 	}
-	return s.dispatch(ctx, p, n, i, op, false)
+	return s.beginDispatch(ctx, p, n, i, op, false, nil, wait)
 }
 func (s *Service) UpdateInstanceRemark(ctx context.Context, id, remark string) (Instance, error) {
 	remark = strings.TrimSpace(remark)
@@ -903,6 +913,10 @@ func (s *Service) dispatch(ctx context.Context, p Principal, n Node, i Instance,
 }
 
 func (s *Service) dispatchWithNetworkAllocation(ctx context.Context, p Principal, n Node, i Instance, op Operation, create bool, allocation *NetworkAllocation) (Task, error) {
+	return s.beginDispatch(ctx, p, n, i, op, create, allocation, 0)
+}
+
+func (s *Service) beginDispatch(ctx context.Context, p Principal, n Node, i Instance, op Operation, create bool, allocation *NetworkAllocation, wait time.Duration) (Task, error) {
 	id, err := s.nextID(ctx)
 	if err != nil {
 		return Task{}, err
@@ -948,6 +962,29 @@ func (s *Service) dispatchWithNetworkAllocation(ctx context.Context, p Principal
 	if t.ManagedProvision {
 		return s.repo.Task(ctx, t.ID)
 	}
+	if wait > 0 && isPowerAction(op.Action) {
+		type reply struct {
+			task Task
+			err  error
+		}
+		done := make(chan reply, 1)
+		go func() {
+			result, e := s.finishDispatch(context.WithoutCancel(ctx), n, i, op, t, create)
+			done <- reply{result, e}
+		}()
+		select {
+		case r := <-done:
+			return r.task, r.err
+		case <-time.After(wait):
+			return s.repo.Task(ctx, t.ID)
+		case <-ctx.Done():
+			return Task{}, ctx.Err()
+		}
+	}
+	return s.finishDispatch(ctx, n, i, op, t, create)
+}
+
+func (s *Service) finishDispatch(ctx context.Context, n Node, i Instance, op Operation, t Task, create bool) (Task, error) {
 	timeout := 35 * time.Second
 	if i.ControllerHostID > 0 && op.Action == "delete" {
 		timeout = 10 * time.Second

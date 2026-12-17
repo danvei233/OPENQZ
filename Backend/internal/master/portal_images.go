@@ -33,6 +33,11 @@ func (s *Service) PortalImages(ctx context.Context, principal Principal, id stri
 		return s.ManagedTemplates(ctx, hostID, node.Type, instance.OSType)
 	}
 	lineID, _ := node.Options["line_id"].(string)
+	return s.LineImages(ctx, lineID, instance.CPU, instance.MemoryMB)
+}
+
+// LineImages applies the legacy catalog and its hardware limits before provisioning.
+func (s *Service) LineImages(ctx context.Context, lineID string, cpu, memoryMB int) ([]PortalImage, error) {
 	result := make([]PortalImage, 0)
 	if lineID == "" {
 		return result, nil
@@ -69,7 +74,7 @@ func (s *Service) PortalImages(ctx context.Context, principal Principal, id stri
 			minimumMemory = imageNumber(value)
 		}
 		if !allowed[imageID] || image["disabled"] == true || families[osType] == "" || !validImage.MatchString(fileName) || strings.TrimSpace(name) == "" ||
-			imageNumber(image["limitCpu"]) > float64(instance.CPU) || minimumMemory > float64(instance.MemoryMB) {
+			imageNumber(image["limitCpu"]) > float64(cpu) || minimumMemory > float64(memoryMB) {
 			continue
 		}
 		result = append(result, PortalImage{ID: imageID, Name: name, FileName: fileName, OSType: osType, Family: families[osType]})

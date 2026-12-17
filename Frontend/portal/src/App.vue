@@ -134,8 +134,30 @@ const selectedAdapter = computed(() => {
 })
 
 onMounted(async () => {
+  const ticket = new URLSearchParams(window.location.hash.slice(1)).get('lightboat')
+  if (ticket !== null) window.history.replaceState(null, '', window.location.pathname + window.location.search)
   loadSiteSettings()
-  await portal.restore(window.localStorage.getItem(openqzSelectedInstanceKey))
+  if (ticket !== null) {
+    try {
+      const response = await fetch('/api/v1/portal/lightboat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }),
+      })
+      if (!response.ok) throw new Error()
+      const { token, name, id, vnc } = await response.json()
+      if (!token || !name || !id) throw new Error()
+      window.localStorage.setItem('openqz.portal.session.v1', JSON.stringify({ token, username: name, instanceName: name, mode: 'instance' }))
+      window.localStorage.setItem(openqzSelectedInstanceKey, id)
+      if (vnc) {
+        window.location.replace(`/openqz-vnc.html#${encodeURIComponent(id)}`)
+        return
+      }
+      await portal.restore(id)
+    } catch {
+      state.error = '控制台链接已失效或暂时无法连接，请从财务面板重新打开。'
+    }
+  } else {
+    await portal.restore(window.localStorage.getItem(openqzSelectedInstanceKey))
+  }
   ready.value = true
   await refreshTaskList()
   taskPollTimer = window.setInterval(() => refreshTaskList(false), 6000)

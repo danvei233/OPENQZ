@@ -27,13 +27,18 @@ func main() {
 	quota := flag.String("restore-reinstall-quota", "", "preview restoring legacy daily reinstall quotas in a migrated offline OpenQZ SQLite copy")
 	credentials := flag.String("restore-credentials", "", "restore missing legacy instance credentials in an offline OpenQZ SQLite copy")
 	apply := flag.Bool("apply", false, "commit the selected migration or repair")
+	lightboat := flag.Bool("lightboat-ids", false, "restore billing IDs from the original snapshot on an installed master")
 	flag.Parse()
 	var err error
 	switch {
+	case *lightboat && *config == "":
+		err = errors.New("-lightboat-ids requires -config")
 	case *dryRun && (*apply || *config == ""):
 		err = errors.New("-dry-run requires -config and excludes -apply")
 	case *config != "" && (*target != "" || *reconcile != "" || *credentials != "" || *ipOrder != "" || *quota != ""):
 		err = errors.New("-config is exclusive with output and repair modes")
+	case *lightboat:
+		err = runMasterMode(*input, *config, *apply, os.Stdout, true)
 	case *config != "":
 		err = runMaster(*input, *config, *apply, os.Stdout)
 	case *quota != "" && (*target != "" || *reconcile != "" || *credentials != "" || *ipOrder != ""):
@@ -75,6 +80,10 @@ func main() {
 }
 
 func runMaster(input, path string, apply bool, output io.Writer) error {
+	return runMasterMode(input, path, apply, output, false)
+}
+
+func runMasterMode(input, path string, apply bool, output io.Writer, lightboat bool) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -94,6 +103,13 @@ func runMaster(input, path string, apply bool, output io.Writer) error {
 	tables, err := loadSnapshot(input)
 	if err != nil {
 		return err
+	}
+	if lightboat {
+		ids := legacyqz.ExternalIDs(tables)
+		if err := store.RestoreLightboatIDs(context.Background(), config.Driver, config.DSN, key, ids, apply); err != nil {
+			return err
+		}
+		return writeReport(output, map[string]any{"apply": apply, "sourceHosts": len(ids["instance"])})
 	}
 	report := new(legacyqz.Report)
 	batch, err := legacyqz.PrepareForMaster(tables, report)
