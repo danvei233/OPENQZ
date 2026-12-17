@@ -20,6 +20,7 @@ import (
 	"github.com/kardianos/service"
 	"openqz/controller/internal/bootstrap"
 	"openqz/controller/internal/hostcontrol"
+	"openqz/controller/internal/hostpipe"
 	"openqz/controller/internal/hyperv"
 	"openqz/controller/internal/hypervpanel"
 	"openqz/controller/internal/panel"
@@ -206,7 +207,7 @@ func runManaged(ctx context.Context, args []string, out, stderr io.Writer) error
 		defer manager.Close()
 		diagnostics := manager.Log.Diagnostics()
 		defer routeDiagnostics(diagnostics)()
-		return withHyperV(ctx, options, "stream", diagnostics, func(ctx context.Context, s *hyperv.Service) error {
+		err = withHyperV(ctx, options, "stream", diagnostics, func(ctx context.Context, s *hyperv.Service) error {
 			manager.Restore()
 			if guest, ok := s.Guest.(hyperv.NativeGuest); ok {
 				detach, err := manager.AttachGuestService(guest.GuestService())
@@ -219,6 +220,9 @@ func runManaged(ctx context.Context, args []string, out, stderr io.Writer) error
 				return err
 			}
 			panelServer := (&panel.Server{RouterUI: http.HandlerFunc(s.RouterUI), Manager: manager, Gate: panel.NewGate("", ""), Shutdown: func() {}}).TrustedEngine(panelweb.Assets())
+			if action == "service" {
+				defer hostpipe.Serve(panelServer, log)()
+			}
 			panelBridge := &panel.Bridge{}
 			consoleTunnels := hostcontrol.NewConsoleTunnels()
 			defer consoleTunnels.Close()
@@ -245,6 +249,14 @@ func runManaged(ctx context.Context, args []string, out, stderr io.Writer) error
 			go s.WarmPanel(warmCtx)
 			return client.Run(ctx, identity, func(ctx context.Context) hostwire.Sample { return collectHyperV(ctx, s) }, func(e error) { fmt.Fprintln(diagnostics, e) }, dispatcher)
 		})
+		if action == "service" && errors.Is(err, hostcontrol.ErrRevoked) {
+			// Keep the guest keys, ledgers and VMs. Never clear a replacement
+			// identity if the administrator changed it while this runner was up.
+			if _, current, loadErr := hostcontrol.Load(path); loadErr == nil && current.Binding == identity.Binding {
+				err = errors.Join(err, hostpipe.ManualStart(), hostcontrol.RemoveIdentity(path))
+			}
+		}
+		return err
 	}
 	if action == "run" {
 		if err := check(); err != nil {

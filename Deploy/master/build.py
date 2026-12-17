@@ -47,6 +47,7 @@ if __name__=='__main__':
         'web':PORTAL,'web/admin':ADMIN,'start.sh':ROOT/'Deploy/master/start.sh',
         'openqz.service':ROOT/'Deploy/master/openqz.service',
         'Controller/hyperv.example.json':ROOT/'Controller/hyperv.example.json',
+        **{'docs/images/'+name:ROOT/'docs/images'/name for name in ['hyperv-connect.png','hyperv-code.png']},
         **{'docs/'+file:ROOT/'docs'/file for file in ['getting-started.md','controller-install.md','templates.md','legacy-import.md','adoption.md','remote-access.md','THIRD_PARTY_NOTICES.md']}})
     bundle('Legacy','openqz-legacy','openqz-import',{
         'migrate-qz.py':ROOT/'Deploy/legacy/migrate-qz.py','export-qz.py':ROOT/'Deploy/export-qz.py',

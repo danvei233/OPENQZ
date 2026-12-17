@@ -260,7 +260,7 @@ func (s *Service) prove(ctx context.Context, row Enrollment, token, signature st
 
 func (s *Service) Authenticate(ctx context.Context, msg hostwire.Message, challenge string) error {
 	b := msg.Binding
-	if msg.Version != hostwire.Version || (msg.Kind != "authenticate" && msg.Kind != "verify") || b.Master != s.id || b.HostID < 1 || b.Epoch < 1 {
+	if msg.Version != hostwire.Version || (msg.Kind != "authenticate" && msg.Kind != "verify" && msg.Kind != "unbind") || b.Master != s.id || b.HostID < 1 || b.Epoch < 1 {
 		return ErrAuth
 	}
 	host, err := s.repo.ActiveHost(ctx, b.HostID)

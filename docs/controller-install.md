@@ -16,7 +16,25 @@ cd openqz-pve
 
 ## Windows Hyper-V
 
-在 x64 宿主机启用 Hyper-V 和 Hyper-V PowerShell 管理模块，确认 `Get-VMHost` 正常。双击 `OpenQZ-Controller-HyperV-windows-amd64.msi` 安装，然后在开始菜单打开 **OpenQZ Controller Setup**，确认提权并输入主控地址。安装包内含运行所需的程序和默认配置。
+在 x64 宿主机启用 Hyper-V 和 Hyper-V PowerShell 管理模块，确认 `Get-VMHost` 正常。图形界面使用 Microsoft Edge WebView2 Runtime。建议先升级主控，再安装新版被控，以便从本机同步解绑。
+
+1. 双击 `OpenQZ-Controller-HyperV-windows-amd64.msi` 安装。桌面和开始菜单都会出现 **OpenQZ Controller**。
+2. 双击快捷方式，确认管理员权限。输入例如 `https://panel.example.com`，点击 **生成配对码**。程序会检查 Hyper-V、准备本机配置并显示六位码。
+3. 点击 **复制配对码**，保持窗口打开。在主控「节点 → 添加宿主机」中粘贴并确认。配对码有效期为 5 分钟，过期后可重新生成。
+4. 配对成功自动启动服务，进入本机控制台。关闭窗口后服务继续运行。再次双击可直接管理这台宿主机。顶部「已连接」表示窗口已连上本机服务，主控连接情况见节点列表。
+
+| 连接主控 | 等待确认（演示码） |
+| --- | --- |
+| ![主控地址输入框](images/hyperv-connect.png) | ![配对码和有效期](images/hyperv-code.png) |
+
+**本机维护**：右上角的操作仅在 Windows 桌面端提供。
+
+| 操作 | 结果 |
+| --- | --- |
+| 解绑 | 主控撤销绑定，未完成的主控任务会标记失败。本机停止服务、清除配对身份并返回配对页。 |
+| 主控管理台解绑 | 被控下次连接原主控收到身份失效回执后自动返回配对页。断网期间原身份保留。 |
+| 仅解除本机绑定 | 主控无法确认解绑时可选。确认后仅停止本机服务、清除本机身份；原主控上的记录需手动移除。 |
+| 卸载服务 | 通过 Windows Installer 移除服务、程序和快捷方式，保留虚拟机及 `state` 目录（含现有身份）。永久退役时先解绑再卸载。 |
 
 Server Core 或命令行安装可用管理员 Windows PowerShell：
 
@@ -31,8 +49,8 @@ MSI 注册 `openqz-host-controller` 服务和 Hyper-V 通信服务。初始化�
 
 ## 主控确认
 
-1. 保持宿主机终端打开，进入主控管理台的「宿主机 → 添加宿主机」。
-2. 在 5 分钟内输入终端显示的六位码，提交后等终端显示宿主机 ID 和服务启动结果。配对超时可重新运行安装脚本或 Windows 初始化入口。
+1. 保持宿主机窗口或终端打开，进入主控管理台的「节点 → 添加宿主机」。
+2. 在 5 分钟内输入六位码，提交后等待桌面窗口进入控制台，或等终端显示宿主机 ID 和服务启动结果。配对超时可重新生成或运行安装脚本。
 3. 刷新宿主机列表，确认节点在线，核对宿主机名称、地区和线路。首次配置的管理清单为空；在开放开通业务前配置存储、镜像和网络，按需绑定已有 VM。
 
 | 项目 | PVE | Hyper-V |
@@ -58,7 +76,7 @@ MSI 注册 `openqz-host-controller` 服务和 Hyper-V 通信服务。初始化�
 
 PVE 使用 `systemctl status openqz-pve` 和 `journalctl -u openqz-pve -n 50`。Windows 使用 `Get-Service openqz-host-controller`，在事件查看器「Windows 日志 → 应用程序」查看 `openqz-host-controller`。若服务已启动但主控显示离线，检查主控证书、反向代理 WebSocket 和主控绑定状态。
 
-升级前请停服并对整个状态目录做受限备份，包括 `identity.json`、`pki`、两份配置和数据库。PVE 解压新版后运行 `./install.sh`；Windows 安装更高版本的 MSI，再运行 **OpenQZ Controller Setup**。两端都会复用已有身份和配置。Windows 卸载 MSI 会移除服务并保留状态目录。
+升级前请停服并对整个状态目录做受限备份，包括 `identity.json`、`pki`、两份配置和数据库。PVE 解压新版后运行 `./install.sh`；Windows 安装更高版本的 MSI，再双击桌面的 **OpenQZ Controller**。两端都会复用已有身份和配置。
 
 主控仅更换域名时，先停服，执行以下对应平台的命令验证同一主控的绑定并更新地址，再启动服务：
 
@@ -71,7 +89,7 @@ $dir = "$env:ProgramFiles\OpenQZ Controller"
 & "$dir\openqz-controller.exe" managed -home "$dir\state" -master https://new.example.com change-master
 ```
 
-如需建立全新绑定，先备份状态目录，在原主控选择「解绑」并停止宿主机服务。把对应命令末尾的 `-master https://new.example.com change-master` 换成 `unbind`，执行后再按首次安装步骤配对。新绑定会使用独立的资源账本，已有实例应先安排迁移。
+如需建立全新绑定，先备份状态目录。Windows 使用桌面「解绑」。PVE 或命令行用户可在原主控选择「解绑」并停止宿主机服务，若 `identity.json` 仍存在，把对应命令末尾的 `-master https://new.example.com change-master` 换成 `unbind` 执行。随后再按首次安装步骤配对。新绑定会使用独立的资源账本，已有实例应先安排迁移。
 
 ## 从源码构建
 

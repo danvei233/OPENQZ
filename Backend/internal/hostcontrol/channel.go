@@ -61,6 +61,13 @@ func (h *Hub) Serve(ctx context.Context, ch Channel) error {
 	if msg.Kind == "verify" {
 		return ch.Send(hostwire.Message{Kind: "ready", Version: hostwire.Version})
 	}
+	if msg.Kind == "unbind" {
+		if err := h.service.Revoke(ctx, msg.Binding.HostID); err != nil {
+			return err
+		}
+		h.Kick(msg.Binding.HostID)
+		return ch.Send(hostwire.Message{Kind: "unbound", Version: hostwire.Version})
+	}
 	binding := msg.Binding
 	id := binding.HostID
 	ss := &session{channel: ch, done: make(chan struct{}), pending: map[string]chan hostwire.Outcome{}}

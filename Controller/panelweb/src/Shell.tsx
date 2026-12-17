@@ -35,11 +35,14 @@ function useAppearance(){
   },[theme]);
   return {theme,choose:(value:Theme)=>{localStorage.setItem(themeKey,value);setTheme(value);}};
 }
-function Appearance({theme,choose}:ReturnType<typeof useAppearance>){
-  return <div className="appearance"><div className="rail-label">界面外观</div>
-    <ToggleGroup className="theme-group" type="single" value={theme} onValueChange={v=>{if(v==="dark"||v==="light"||v==="system"){choose(v);}}} aria-label="界面主题">
+export function ThemeSwitcher(){
+  const {theme,choose}=useAppearance();
+  return <ToggleGroup className="theme-group" type="single" value={theme} onValueChange={v=>{if(v==="dark"||v==="light"||v==="system"){choose(v);}}} aria-label="界面主题">
       {themes.map(([value,label,Icon])=><ToggleGroupItem key={value} value={value} aria-label={label}><span title={label}><Icon size={16}/></span></ToggleGroupItem>)}
-    </ToggleGroup></div>;
+    </ToggleGroup>;
+}
+export function Brand({children}:{children?:ReactNode}){
+  return <div className="brand"><img src="./ice.svg" alt=""/><strong>OpenIce</strong>{children}</div>;
 }
 export function Chip({p}:{p:Plugin}){
   return <Badge variant={p.error?"destructive":"secondary"} className={running(p)?"good-badge":""}><i className="dot"/>{stateLabel(p)}</Badge>;
@@ -50,15 +53,15 @@ export function PluginIcon({plugin}:{plugin:Plugin}){
   return <span className="item-icon">{key&&failed!==key?<img alt="" src={panelBase+"/plugin-media/"+encodeURIComponent(plugin.package)+"/"+key} onError={()=>setFailed(key)}/>:plugin.package==="core"?<Cpu size={18}/>:<Box size={18}/>}</span>;
 }
 export type PageShortcut={plugin:Plugin;page:WebPage;label:string};
-function ShellLayout({page,go,counts,host,connection,action,children,activePlugin,activeWebPage,pluginScreen,managePlugin,shortcuts,openShortcut}:{
+function ShellLayout({page,go,counts,host,connection,action,children,activePlugin,activeWebPage,pluginScreen,managePlugin,shortcuts,openShortcut,localActions}:{
+  localActions?:ReactNode;
   page:Page;go:(p:Page)=>void;counts:Partial<Record<Page,number>>;host:Host|null;connection:string;action?:ReactNode;children:ReactNode;
   activePlugin?:Plugin;activeWebPage?:string;pluginScreen?:string;managePlugin?:()=>void;shortcuts:PageShortcut[];openShortcut:(entry:PageShortcut)=>void
 }){
-  const appearance=useAppearance();
   const {setOpenMobile}=useSidebar();
   const nav=(p:Page)=>{go(p);setOpenMobile(false);};
   return <><Sidebar><div className="rail">
-      <div className="brand"><img src={panelBase+"/ice.svg"} alt=""/><strong>OpenIce</strong><button className="mobile" aria-label="关闭侧边栏" onClick={()=>setOpenMobile(false)}><X size={18}/></button></div>
+      <Brand><button className="mobile" aria-label="关闭侧边栏" onClick={()=>setOpenMobile(false)}><X size={18}/></button></Brand>
       <div className="workspace-card"><div className="ws-icon"><PanelsTopLeft size={18}/></div><div><strong>本地工作区</strong><small>Local workspace</small></div></div>
       <nav aria-label="主导航">
       {!!shortcuts.length&&<><div className="rail-label">插件页面</div><SidebarMenu aria-label="插件页面入口">{shortcuts.map(entry=>{
@@ -70,11 +73,11 @@ function ShellLayout({page,go,counts,host,connection,action,children,activePlugi
         <SidebarMenuButton isActive={p===page&&!activePlugin} aria-current={p===page&&!activePlugin?"page":undefined} onClick={()=>nav(p)}><Icon size={18}/><span>{label}</span>{counts[p]!==undefined&&<small>{counts[p]}</small>}</SidebarMenuButton></SidebarMenuItem>;})}</SidebarMenu>
 </details>
       </nav>
-      <div className="rail-bottom"><Appearance {...appearance}/><div className="rail-host"><div className="host-icon"><Activity size={16}/></div><div><b>OpenIce 内核</b><small>{host?.platform??"正在连接"}</small></div><i className={"signal "+(host?"ok":"")}/></div></div>
+      <div className="rail-bottom"><div className="appearance"><div className="rail-label">界面外观</div><ThemeSwitcher/></div><div className="rail-host"><div className="host-icon"><Activity size={16}/></div><div><b>OpenIce 内核</b><small>{host?.platform??"正在连接"}</small></div><i className={"signal "+(host?"ok":"")}/></div></div>
     </div></Sidebar>
     <div className="canvas"><header className="bar"><SidebarTrigger aria-label="切换侧边栏" className="rail-trigger"/><PanelsTopLeft className="crumb-icon" size={15}/><span>工作区</span><ChevronRight size={14}/><strong className="workspace-crumb">{pages[page].label}</strong>{activePlugin&&<><ChevronRight className="plugin-crumb" size={14}/><span className="plugin-crumb">{activePlugin.name||activePlugin.package}</span></>}
       {pluginScreen&&<><ChevronRight className="plugin-crumb" size={14}/><strong className="screen-crumb">{pluginScreen}</strong></>}
-      <div className="bar-end">{managePlugin&&<Button variant="ghost" size="sm" className="screen-settings" aria-label="插件设置" onClick={managePlugin}><Settings2 size={15}/><span>插件设置</span></Button>}<span className="connection"><i className={"signal "+(connection==="在线"?"ok":"")}/>{connection==="在线"?"已连接":connection}</span>{host?.debug&&<Badge variant="outline" className="notice-badge">调试模式</Badge>}</div></header>
+      <div className="bar-end">{managePlugin&&<Button variant="ghost" size="sm" className="screen-settings" aria-label="插件设置" onClick={managePlugin}><Settings2 size={15}/><span>插件设置</span></Button>}<span className="connection"><i className={"signal "+(connection==="在线"?"ok":"")}/>{connection==="在线"?"已连接":connection}</span>{host?.debug&&<Badge variant="outline" className="notice-badge">调试模式</Badge>}{localActions}</div></header>
       <main className={pluginScreen?"plugin-screen-main":undefined}>{!activePlugin&&!pluginScreen&&<header className="page-header"><div><h1>{pages[page].label}</h1><p>{pages[page].sub}</p></div>{action}</header>}{children}</main>
     </div>
   </>;

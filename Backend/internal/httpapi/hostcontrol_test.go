@@ -184,7 +184,7 @@ func TestManagedHostPairingAndLiveProbe(t *testing.T) {
 	require("POST", endpoint+"/distribute", bearer, map[string]string{"revision": view.Revision}, 503, nil)
 	dial := &websocket.Dialer{TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig.Clone(), HandshakeTimeout: 3 * time.Second}
 	dial.TLSClientConfig.MinVersion = tls.VersionTLS12
-	connect := func(oldSignature string) (*websocket.Conn, string, string) {
+	handshake := func(kind, signAs, oldSignature string) (*websocket.Conn, string, string) {
 		t.Helper()
 		ws, _, err := dial.Dial("wss"+strings.TrimPrefix(server.URL, "https")+hostwire.Channel, nil)
 		if err != nil {
@@ -196,15 +196,18 @@ func TestManagedHostPairingAndLiveProbe(t *testing.T) {
 			t.Fatalf("challenge: %+v: %v", m, err)
 		}
 		if oldSignature == "" {
-			oldSignature = hostwire.Encode(ed25519.Sign(private, b.Proof(m.Challenge, "authenticate")))
+			oldSignature = hostwire.Encode(ed25519.Sign(private, b.Proof(m.Challenge, signAs)))
 		}
-		if err := ws.WriteJSON(hostwire.Message{Kind: "authenticate", Version: hostwire.Version, Binding: b, Signature: oldSignature}); err != nil {
+		if err := ws.WriteJSON(hostwire.Message{Kind: kind, Version: hostwire.Version, Binding: b, Signature: oldSignature}); err != nil {
 			t.Fatal(err)
 		}
 		if err := ws.ReadJSON(&m); err != nil {
 			t.Fatal(err)
 		}
 		return ws, m.Kind, oldSignature
+	}
+	connect := func(signature string) (*websocket.Conn, string, string) {
+		return handshake("authenticate", "authenticate", signature)
 	}
 	ws, status, signature := connect("")
 	defer ws.Close()
@@ -493,4 +496,27 @@ func TestManagedHostPairingAndLiveProbe(t *testing.T) {
 		t.Fatal("revocation did not reject reconnect")
 	}
 	require("POST", hostwire.Proof, "", proof, 401, nil)
+
+	// A local administrator can release this host, using a distinct proof
+	// that even a valid login signature cannot substitute for.
+	public, private, err = ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	require("POST", hostwire.Enrollment, "", hostwire.Offer{PublicKey: hostwire.Encode(public), Name: "r620-lab", Platform: "hyperv"}, 201, &p)
+	require("POST", base+"/pair", bearer, map[string]string{"code": p.Code}, 202, nil)
+	proof = map[string]string{"token": p.Token, "signature": hostwire.Encode(ed25519.Sign(private, p.Proof()))}
+	require("POST", hostwire.Proof, "", proof, 200, &b)
+	for _, tc := range []struct{ kind, purpose, want string }{
+		{"unbind", "authenticate", "binding_invalid"},
+		{"verify", "verify", "ready"},
+		{"unbind", "unbind", "unbound"},
+		{"verify", "verify", "binding_invalid"},
+	} {
+		session, got, _ := handshake(tc.kind, tc.purpose, "")
+		session.Close()
+		if got != tc.want {
+			t.Fatalf("request %s signed for %s: got %s, want %s", tc.kind, tc.purpose, got, tc.want)
+		}
+	}
 }

@@ -111,24 +111,42 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - run: python Deploy/controller/build.py hyperv --version "$env:VERSION" --out dist
+      - name: Check local pairing and control panel in Edge
+        run: npm --prefix Controller/panelweb test -- desktop.spec.ts
       - name: Verify clean installation and removal
         shell: pwsh
         run: |
           $msi = (Resolve-Path dist/*.msi).Path
           $dir = "$env:ProgramFiles\OpenQZ Controller"
+          $links = 'CommonDesktopDirectory','CommonPrograms' | ForEach-Object {
+            Join-Path ([Environment]::GetFolderPath($_)) 'OpenQZ Controller.lnk'
+          }
+          $key = 'HKLM:\SOFTWARE\OpenQZ\Controller'
           $setup = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru -WindowStyle Hidden
           if ($setup.ExitCode) { throw "MSI install failed: $($setup.ExitCode)" }
           try {
             $svc = Get-Service openqz-host-controller -ErrorAction Stop
             if ($svc.Status -ne 'Stopped') { throw 'Controller started before pairing' }
-            foreach ($file in 'Initialize.ps1','openqz-controller.exe','guest-service.json','openqz-pki.exe') {
+            foreach ($file in 'Initialize.ps1','openqz-controller.exe','openqz-desktop.exe','guest-service.json','openqz-pki.exe') {
               if (!(Test-Path "$dir\$file")) { throw "Missing $file" }
             }
+            $shell = New-Object -ComObject WScript.Shell
+            foreach ($link in $links) {
+              if (!(Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne "$dir\openqz-desktop.exe") {
+                throw "Missing or incorrect desktop app link: $link"
+              }
+            }
+            $code = [guid](Get-ItemPropertyValue $key -Name ProductCode)
+            if (!$code -or $code -eq [guid]::Empty) { throw 'Missing MSI product code' }
           } finally {
             $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru -WindowStyle Hidden
             if ($remove.ExitCode) { throw "MSI uninstall failed: $($remove.ExitCode)" }
           }
           if (Get-Service openqz-host-controller -ErrorAction SilentlyContinue) { throw 'Service left installed' }
+          foreach ($link in $links) {
+            if (Test-Path -LiteralPath $link) { throw "Shortcut left installed: $link" }
+          }
+          if (Get-ItemPropertyValue $key -Name ProductCode -ErrorAction SilentlyContinue) { throw 'MSI product code left behind' }
       - run: go -C Controller test ./... -count=1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

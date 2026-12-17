@@ -39,6 +39,10 @@ def build_payload(work, windows):
         binary = work / (name + (".exe" if windows else ""))
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
                         "-o", binary, package], cwd=CONTROLLER, env=env, check=True)
+    if windows:
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-tags=production",
+                        "-ldflags=-s -w -H windowsgui", "-o", work / "openqz-desktop.exe",
+                        "./cmd/openqz-desktop"], cwd=CONTROLLER, env=env, check=True)
     port = 47123 if windows else 48123
     guest = {
         "control_port": port, "rescue_port": port + 1,

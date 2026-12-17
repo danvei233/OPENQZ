@@ -4,6 +4,9 @@
     <MajorUpgrade DowngradeErrorMessage="A newer OpenQZ Controller is already installed."
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
+    <!-- Multi-size Windows icon compiled from Controller/panelweb/public/ice.svg. -->
+    <Icon Id="ControllerIcon.ico" SourceFile="$(Source)\ice.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ControllerIcon.ico" />
     <Property Id="EXISTINGSERVICE">
       <RegistrySearch Id="ServicePath" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\openqz-host-controller"
                       Name="ImagePath" Type="raw" Bitness="always64" />
@@ -36,10 +39,14 @@
         </Component>
         <Component Id="Initialization" Guid="*">
           <File Id="Initialize" Source="$(Source)\Initialize.ps1" KeyPath="yes" />
-          <Shortcut Id="OpenQZSetup" Directory="ProgramMenuFolder" Name="OpenQZ Controller Setup"
-                    Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
-                    Arguments='-NoProfile -ExecutionPolicy Bypass -File "[#Initialize]" -Interactive'
-                    WorkingDirectory="INSTALLFOLDER" />
+        </Component>
+        <Component Id="Desktop" Guid="*">
+          <File Id="DesktopApp" Source="$(Payload)\openqz-desktop.exe" KeyPath="yes" />
+          <RegistryValue Root="HKLM" Key="SOFTWARE\OpenQZ\Controller" Name="ProductCode" Type="string" Value="[ProductCode]" />
+          <Shortcut Id="OpenQZDesktop" Directory="DesktopFolder" Name="OpenQZ Controller" Icon="ControllerIcon.ico"
+                    Target="[#DesktopApp]" WorkingDirectory="INSTALLFOLDER" />
+          <Shortcut Id="OpenQZMenu" Directory="ProgramMenuFolder" Name="OpenQZ Controller" Icon="ControllerIcon.ico"
+                    Target="[#DesktopApp]" WorkingDirectory="INSTALLFOLDER" />
         </Component>
       </Directory>
     </StandardDirectory>
@@ -48,6 +55,7 @@
       <ComponentRef Id="Pki" />
       <ComponentRef Id="GuestDefaults" />
       <ComponentRef Id="Initialization" />
+      <ComponentRef Id="Desktop" />
     </Feature>
   </Package>
 </Wix>

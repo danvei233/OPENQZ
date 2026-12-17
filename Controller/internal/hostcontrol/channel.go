@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -14,6 +15,10 @@ import (
 )
 
 var ErrBinding = errors.New("主控绑定已失效，请在宿主机重新配对")
+
+// ErrRevoked requires an explicit rejection from the original master.
+// Network failures and a changed master identity must preserve credentials.
+var ErrRevoked = fmt.Errorf("主控已撤销此身份：%w", ErrBinding)
 
 type Identity struct {
 	hostwire.Binding
@@ -49,6 +54,21 @@ func (c *Client) Run(ctx context.Context, identity Identity, collect Collect, lo
 }
 
 func (c *Client) connect(parent context.Context, identity Identity, collect Collect, dispatch ...*Dispatcher) (bool, error) {
+	purpose := "authenticate"
+	if collect == nil {
+		purpose = "verify"
+	}
+	return c.channel(parent, identity, purpose, collect, dispatch...)
+}
+
+func (c *Client) Origin() string { return c.base }
+
+func (c *Client) Unbind(ctx context.Context, identity Identity) error {
+	_, err := c.channel(ctx, identity, "unbind", nil)
+	return err
+}
+
+func (c *Client) channel(parent context.Context, identity Identity, purpose string, collect Collect, dispatch ...*Dispatcher) (bool, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dial := *websocket.DefaultDialer
@@ -99,10 +119,6 @@ func (c *Client) connect(parent context.Context, identity Identity, collect Coll
 	if _, err := hostwire.Decode(ch.Challenge, 32); err != nil {
 		return false, err
 	}
-	purpose := "authenticate"
-	if collect == nil {
-		purpose = "verify"
-	}
 	if err := send(hostwire.Message{Kind: purpose, Binding: identity.Binding, Signature: hostwire.Encode(ed25519.Sign(identity.key, identity.Binding.Proof(ch.Challenge, purpose)))}); err != nil {
 		return false, err
 	}
@@ -110,8 +126,15 @@ func (c *Client) connect(parent context.Context, identity Identity, collect Coll
 	if err != nil {
 		return false, err
 	}
+	if purpose == "unbind" {
+		// Older masters reject unknown handshake purposes with binding_invalid.
+		if m.Kind != "unbound" {
+			return false, errors.New("主控未确认解绑，请升级主控或在主控的节点管理中解绑")
+		}
+		return true, nil
+	}
 	if m.Kind == "binding_invalid" {
-		return false, ErrBinding
+		return false, ErrRevoked
 	}
 	if m.Kind != "ready" {
 		return false, errors.New("unexpected master confirmation")
@@ -128,7 +151,7 @@ func (c *Client) connect(parent context.Context, identity Identity, collect Coll
 			if err == nil {
 				switch m.Kind {
 				case "binding_invalid":
-					err = ErrBinding
+					err = ErrRevoked
 				case "heartbeat.ack":
 				case "sample.request":
 					if _, e := hostwire.Decode(m.RequestID, 32); e != nil {

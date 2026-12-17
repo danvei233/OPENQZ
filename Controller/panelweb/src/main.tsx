@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { CircleAlert, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { api, errText, pluginPages, readLogStream, startSession, type Host, type Log, type Plugin } from "./api";
+import { api, desktop, errText, pluginPages, readLogStream, startSession, type Host, type Log, type Plugin } from "./api";
+import { Desktop } from "./Desktop";
 import { Shell, type Page, type PageShortcut } from "./Shell";
 import { Overview } from "./Overview";
 import { Catalog } from "./Catalog";
@@ -23,7 +24,7 @@ function pageShortcuts(plugins:Plugin[]):PageShortcut[]{
     return page?[{plugin,page,label:entry.label||page.title||entry.page}]:[];
   }));
 }
-function Dashboard() {
+function Dashboard({localActions}:{localActions?:ReactNode}) {
   const [plugins,setPlugins]=useState<Plugin[]>([]), [host,setHost]=useState<Host | null>(null), [logs,setLogs]=useState<Log[]>([]);
   const [connection,setConnection]=useState("连接中"), [destination,navigate]=useState(currentPage);
   const currentRoute=useRef(pageURL(destination));
@@ -89,7 +90,7 @@ function Dashboard() {
     show({page:"plugins",pkg,tab:tab??(defaultPage?"web":"overview"),webPage:webPage??defaultPage?.id});
   }
   async function reload(){setRefreshing(true);try{if(page==="plugins")await api("rescan","POST",{});await refresh();setRevision(n=>n+1);setError("");}catch(e){setError(errText(e));}finally{setRefreshing(false);}}
-  return <Shell page={page} go={go} host={host} connection={connection} counts={{plugins:plugins.length}} activePlugin={active} activeWebPage={shownPage?.id}
+  return <Shell page={page} go={go} host={host} connection={connection} localActions={localActions} counts={{plugins:plugins.length}} activePlugin={active} activeWebPage={shownPage?.id}
     pluginScreen={isPluginScreen?(shownPage?.title||"插件页面"):undefined} managePlugin={isPluginScreen&&active&&declared.some(page=>page.id==="settings")?()=>open(active.package,"web","settings"):undefined}
     shortcuts={pageShortcuts(plugins)} openShortcut={({plugin,page})=>open(plugin.package,"web",page.id)}
     action={<Button size="default" variant={page==="plugins"?"default":"outline"} disabled={!host||refreshing} onClick={()=>void reload()}><RefreshCw size={14} className={refreshing?"spin":""}/>{page==="plugins"?"扫描插件":"刷新"}</Button>}>
@@ -103,4 +104,4 @@ function Dashboard() {
     {page==="contracts"&&host&&<Contracts selected={contract} select={openContract} openPlugin={open} plugins={plugins} refreshPlugins={refresh} revision={revision}/>}
   </Shell>;
 }
-createRoot(document.getElementById("root")!).render(<Dashboard/>);
+createRoot(document.getElementById("root")!).render(desktop ? <Desktop dashboard={Dashboard}/> : <Dashboard/>);

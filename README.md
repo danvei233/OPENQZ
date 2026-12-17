@@ -76,9 +76,9 @@ ssh -N -L 8080:127.0.0.1:8080 user@server.example.com
 | 宿主机 | 下载文件 | 在宿主机上操作 |
 | --- | --- | --- |
 | Proxmox VE | `linux-and-tools` 中的 `OpenQZ-Controller-PVE-linux-amd64.tar.gz` | 解压进入 `openqz-pve/`，用 root 执行 `./install.sh --master https://panel.example.com`，替换为实际域名。 |
-| Windows Hyper‑V | `windows-msi` 中的 `OpenQZ-Controller-HyperV-windows-amd64.msi` | 安装 MSI，打开开始菜单中的 **OpenQZ Controller Setup**，输入主控地址。 |
+| Windows Hyper‑V | `windows-msi` 中的 `OpenQZ-Controller-HyperV-windows-amd64.msi` | 安装 MSI，双击桌面 **OpenQZ Controller**，输入主控 HTTPS 地址，点「生成配对码」→「复制配对码」。 |
 
-1. **配对。** 进入管理台的「节点 → 添加宿主机」，在 5 分钟内输入被控终端显示的六位配对码。刷新列表，确认节点在线。
+1. **配对。** 进入管理台的「节点 → 添加宿主机」，在 5 分钟内粘贴六位配对码并提交。刷新列表，确认节点在线。Windows 配对成功后自动进入本机控制台，以后双击快捷方式直接进入。
 2. **配置资源。** 为节点绑定地区和线路，在节点控制台设置系统盘、数据盘存储池、虚拟交换机或网桥、IP 地址池。
 3. **准备模板。** 用 [Guest 模板工具](docs/templates.md) 制作镜像，在节点控制台的「镜像与启动介质」登记。新被控开通、重装使用该节点的模板；「系统镜像（轻舟）」仅供旧被控使用。
 4. **开通并验收。** 创建客户，在「云主机 → 开通实例」选择线路、节点、模板和配置。到「任务中心」检查结果，再从客户面板测试远程连接。
@@ -86,6 +86,12 @@ ssh -N -L 8080:127.0.0.1:8080 user@server.example.com
 | 管理台首页 | 节点 → 添加宿主机 |
 | :---: | :---: |
 | ![全新安装后的管理台，左侧是云主机和节点等入口](docs/images/admin.png) | ![被控配对码输入框](docs/images/pairing.png) |
+
+| Windows 被控 · 填写主控地址 | Windows 被控 · 复制配对码 |
+| :---: | :---: |
+| ![OpenQZ Controller 首次启动](docs/images/hyperv-connect.png) | ![复制六位配对码，等待主控确认](docs/images/hyperv-code.png) |
+
+本机窗口右上角提供 **解绑** 和 **卸载服务**。在主控解绑后，被控收到撤销结果会自动回到配对页。[Windows 安装、升级及解绑说明](docs/controller-install.md#windows-hyper-v)
 
 ## 客户怎样使用 MMUI
 

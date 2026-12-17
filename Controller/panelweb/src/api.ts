@@ -4,7 +4,8 @@ export type Plugin = { id: string | number; package: string; name: string; versi
 export const pluginPages = (plugin: Plugin): WebPage[] => plugin.web_pages ?? (plugin.web ? [plugin.web] : []);
 export type Log = {time: string; package: string; level: string; message: string};
 export type Host = {debug: boolean; platform: string; version?: string};
-export const panelBase = location.pathname.replace(/\/+$|\/index\.html$/g, "");
+export const desktop = !!document.querySelector('meta[name="openqz-desktop"][content="local"]');
+export const panelBase = desktop ? "/panel" : location.pathname.replace(/\/+$|\/index\.html$/g, "");
 function sessionHeaders(): Record<string,string> { return {}; }
 
 export class APIError extends Error {
