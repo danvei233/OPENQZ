@@ -9,7 +9,7 @@
       :progress-percent="strategyPercent"
       :stat-cards="heroStatCards"
       :compact-summary-items="heroCompactSummaryItems"
-      :hero-image="strategyHeroImage"
+      illustration="strategy"
       help-text="安全策略用于控制云主机入站 / 出站访问；可按方向、授权策略和协议筛选，端口 -1 表示不限制。"
       help-aria-label="安全策略说明"
       hide-subtitle-on-compact
@@ -552,7 +552,6 @@ import ResourcePageHero from '@/components/pages/ResourcePageHero.vue';
 import { useCompactPageMode } from '@/components/pages/useCompactPageMode';
 import { useActionLocks } from '@/composables/useActionLocks';
 import { useNetworkRulePage } from '@/composables/useNetworkRulePage';
-import strategyHeroImage from '@/assets/page-hero/strategy-hero.png';
 
 const props = defineProps({
   page: {

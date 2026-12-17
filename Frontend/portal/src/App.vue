@@ -5,57 +5,31 @@
     </div>
 
     <a-config-provider v-else-if="state.session" :theme="consoleTheme">
-      <header class="portal-session-bar">
-        <a class="portal-brand session-brand" href="/" :aria-label="`${site.title} 用户台`">
-          <span class="brand-symbol"><img v-if="site.logo" :src="site.logo" alt="" class="site-logo" /><CloudOutlined v-else /></span>
-          <span>
-            <strong>{{ site.title }}</strong>
-            <small>云主机用户台</small>
-          </span>
-        </a>
-
-        <div class="session-controls">
-          <a-select
-            v-if="state.instances.length > 1"
-            class="instance-picker"
-            :value="state.selectedId"
-            :options="state.instances.map((item) => ({ value: item.id, label: item.name }))"
-            aria-label="切换云主机"
-            @change="selectInstance"
-          />
-          <span v-else-if="state.instance" class="current-instance">
-            {{ state.instance.name }}
-          </span>
-          <a-badge :count="pendingTaskCount" :overflow-count="99">
-            <a-button type="text" class="task-history-button" @click="openTaskHistory">
-              <UnorderedListOutlined />
-              <span>任务记录</span>
-            </a-button>
-          </a-badge>
-          <a-avatar class="session-avatar" size="small">
-            <template #icon><UserOutlined /></template>
-          </a-avatar>
-          <span class="session-username">{{ state.session.username }}</span>
-          <a-button type="text" class="session-logout" @click="signOut">
-            <LogoutOutlined />
-            <span>退出</span>
-          </a-button>
-        </div>
-      </header>
-
-      <main v-if="state.selectedId" class="portal-mmui-stage">
+      <main v-if="state.selectedId">
         <MmuiConsole :key="state.selectedId" :portal-adapter="selectedAdapter" />
       </main>
+      <InstancePicker
+        v-else-if="state.session.mode === 'customer'"
+        :instances="state.instances"
+        :username="state.session.username"
+        :loading="state.listLoading"
+        :error="state.error"
+        @select="selectInstance"
+        @reload="portal.loadInstances()"
+        @logout="signOut"
+      />
+      <div v-else-if="state.listLoading" class="portal-loading"><a-spin size="large" /></div>
       <main v-else class="portal-empty-state">
         <a-result
-          status="info"
-          title="当前账号还没有可管理的云主机"
-          sub-title="请联系管理员分配实例，分配后刷新页面即可使用。"
+          status="warning"
+          title="暂时无法打开云主机"
+          :sub-title="state.error || '请刷新实例，或联系管理员确认主机状态。'"
         >
           <template #extra>
             <a-button type="primary" :loading="state.listLoading" @click="portal.loadInstances()">
               刷新实例
             </a-button>
+            <a-button @click="signOut">退出</a-button>
           </template>
         </a-result>
       </main>
@@ -64,10 +38,10 @@
         v-model:open="tasksOpen"
         title="任务记录"
         placement="right"
-        :width="480"
+        width="min(480px, 100vw)"
       >
         <div class="task-drawer-toolbar">
-          <span>显示当前账号有权查看的最近任务</span>
+          <span>{{ state.instance?.name }} 的最近任务</span>
           <a-button size="small" :loading="tasksLoading" @click="refreshTaskList(false)">
             刷新
           </a-button>
@@ -96,12 +70,8 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, provide, reactive, ref } from 'vue'
-import {
-  CloudOutlined,
-  LogoutOutlined,
-  UnorderedListOutlined,
-  UserOutlined,
-} from '@ant-design/icons-vue'
+import InstancePicker from './InstancePicker.vue'
+import { sameOpenQzId } from './openqz-id.mjs'
 import MmuiConsole from './mmui/App.vue'
 import { useThemeMode } from './mmui/composables/useThemeMode.js'
 import { mmuiThemeModes } from './mmui/theme/antdTheme.js'
@@ -123,6 +93,10 @@ const tasksLoading = ref(false)
 const portalTasks = ref([])
 let taskPollTimer = 0
 const pendingTaskCount = computed(() => portalTasks.value.filter((task) => ['pending', 'running'].includes(task.state)).length)
+provide('mmui:portalActions', {
+  canSwitch: computed(() => state.session?.mode === 'customer'),
+  showInstances, openTaskHistory, pendingTaskCount,
+})
 const selectedAdapter = computed(() => {
   const id = state.selectedId
   const token = state.session?.token
@@ -191,24 +165,32 @@ async function loadSiteSettings() {
 
 async function signIn(credentials) {
   await portal.signIn(credentials)
-  if (state.selectedId) {
-    window.localStorage.setItem(openqzSelectedInstanceKey, state.selectedId)
-  }
+  if (state.selectedId) window.localStorage.setItem(openqzSelectedInstanceKey, state.selectedId)
+  else window.localStorage.removeItem(openqzSelectedInstanceKey)
   await refreshTaskList()
 }
 
 async function register(account) {
   await portal.register(account)
-  if (state.selectedId) {
-    window.localStorage.setItem(openqzSelectedInstanceKey, state.selectedId)
-  }
-  await refreshTaskList()
+  window.localStorage.removeItem(openqzSelectedInstanceKey)
+}
+
+function showInstances() {
+  if (state.session?.mode !== 'customer') return
+  tasksOpen.value = false
+  portalTasks.value = []
+  portal.clearSelection()
+  window.localStorage.removeItem(openqzSelectedInstanceKey)
+  window.scrollTo(0, 0)
+  portal.loadInstances()
 }
 
 async function selectInstance(id) {
-  portalTasks.value = []
-  window.localStorage.setItem(openqzSelectedInstanceKey, id)
+  if (state.listLoading) return
   await portal.select(id)
+  if (state.selectedId !== id) return
+  window.localStorage.setItem(openqzSelectedInstanceKey, id)
+  window.scrollTo(0, 0)
   await refreshTaskList()
 }
 

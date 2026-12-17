@@ -11,7 +11,7 @@
       :compact-summary-items="heroCompactSummaryItems"
       :help-text="heroHelpText"
       hide-subtitle-on-compact
-      :hero-image="heroVisualImage"
+      :illustration="pageKey"
     />
 
     <a-card
@@ -241,8 +241,6 @@ import { useConsoleContext } from '@/composables/useConsoleContext';
 import { useCompactPageMode } from '@/components/pages/useCompactPageMode';
 import ResourcePageHero from '@/components/pages/ResourcePageHero.vue';
 import { useActionLocks } from '@/composables/useActionLocks';
-import backupHeroImage from '@/assets/page-hero/backup-hero.png';
-import snapshotHeroLight from '@/assets/snapshot-hero-light.png';
 
 const props = defineProps({
   pageKey: {
@@ -293,13 +291,6 @@ const heroHelpText = computed(() => (
     ? '快照用于保存当前实例磁盘状态，可在需要时恢复数据。'
     : '备份用于保留可恢复的数据副本，可在异常时回滚。'
 ));
-const heroVisualImage = computed(() => {
-  if (props.pageKey === 'snapshot') {
-    return snapshotHeroLight;
-  }
-
-  return backupHeroImage;
-});
 const heroStatCards = computed(() => ([
   { label: '已用', value: usedCount.value },
   { label: '可用', value: availableCount.value },

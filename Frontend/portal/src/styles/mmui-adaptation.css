@@ -1,40 +1,5 @@
-.portal-root { --portal-bar-height: 54px; --page: #f4f7fb; --surface: #fff; --surface-muted: #f7f9fc; --line: #e9eef5; --text: #1c2b43; --muted: #8390a3; --blue: #2867d9; --blue-soft: #edf4ff; min-height: 100vh; color: var(--text); background: var(--page); transition: background .2s, color .2s; }
-.portal-root[data-mmui-theme='dark'] { --page: #141414; --surface: #141414; --surface-muted: #202020; --line: #343434; --text: rgba(255, 255, 255, .85); --muted: rgba(255, 255, 255, .65); --blue: #8b9cff; --blue-soft: #292e55; }
+.portal-root { --page: #f4f7fb; min-height: 100vh; background: var(--page); }
+.portal-root[data-mmui-theme='dark'] { --page: #141414; }
 .portal-loading, .portal-empty-state { display: grid; min-height: 100vh; place-items: center; background: var(--page); }
-.portal-session-bar { position: sticky; top: 0; z-index: 30; display: flex; height: var(--portal-bar-height); align-items: center; justify-content: space-between; gap: 16px; padding: 0 22px; border-bottom: 1px solid var(--line); background: var(--surface); }
-.session-brand .brand-symbol { width: 34px; height: 34px; border-radius: 10px; font-size: 16px; }
-.session-brand strong { font-size: 15px; }
-.session-brand small { font-size: 9px; }
-.session-controls { display: flex; min-width: 0; align-items: center; gap: 10px; }
-.instance-picker { width: min(260px, 36vw); }
-.current-instance { overflow: hidden; max-width: 240px; color: var(--text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.session-avatar { color: var(--blue) !important; background: var(--blue-soft) !important; }
-.session-username { overflow: hidden; max-width: 180px; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.session-logout { color: var(--muted); font-size: 11px; }
-.task-history-button { color: var(--muted); font-size: 11px; }
 .task-drawer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; color: #8a97a9; font-size: 11px; }
 .task-message { margin: -7px 0 4px 56px; color: #b34f4a; font-size: 11px; }
-.portal-mmui-stage, .portal-mmui-stage .mmui-theme-root, .portal-mmui-stage .mmui-app { min-height: calc(100vh - var(--portal-bar-height)); }
-.portal-mmui-stage .mmui-header.ant-layout-header,
-.portal-mmui-stage .mmui-sidebar.ant-layout-sider { top: var(--portal-bar-height); }
-.portal-mmui-stage .mmui-sidebar.ant-layout-sider { height: calc(100vh - var(--portal-bar-height)); }
-.portal-brand { display: inline-flex; align-items: center; gap: 11px; color: inherit; text-decoration: none; }
-.brand-symbol { display: grid; width: 42px; height: 42px; place-items: center; border-radius: 13px; color: #fff; background: linear-gradient(145deg,#3b85ff,#2460ca); box-shadow: 0 8px 16px #3377df3b; font-size: 20px; }
-.brand-symbol .site-logo { width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
-.portal-brand > span:last-child { display: flex; flex-direction: column; gap: 2px; }
-.portal-brand strong { font-family: Manrope,"Microsoft YaHei",sans-serif; font-size: 18px; font-weight: 800; letter-spacing: -.6px; }
-.portal-brand small { color: var(--muted); font-size: 10px; }
-
-@media (max-width: 760px) {
-  .portal-session-bar { gap: 8px; padding: 0 10px; }
-  .session-brand strong { font-size: 13px; }
-  .session-brand small { display: none; }
-  .session-controls { gap: 5px; }
-  .instance-picker { width: min(170px, 38vw); }
-  .current-instance { max-width: 120px; font-size: 10px; }
-  .task-history-button { padding: 4px; font-size: 0; }
-  .task-history-button .anticon { font-size: 14px; }
-  .session-username { display: none; }
-  .session-logout { padding: 4px; font-size: 0; }
-  .session-logout .anticon { font-size: 14px; }
-}

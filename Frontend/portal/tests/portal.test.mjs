@@ -38,6 +38,33 @@ const list = `GET ${root}/instances`;
 const get = (id) => `GET ${root}/instances/${id}`;
 const tasks = (id) => `GET ${root}/instances/${id}/tasks`;
 
+test('MMUI waits for a customer choice even with one machine or a stale selection', async () => {
+  const { portal, state, calls } = fixture({
+    [login]: { token: 'customer-token' }, [list]: [one],
+  }, null, { dashboardOwnsDetails: true });
+  await portal.signIn({ mode: 'customer', username: 'customer', password: 'example' });
+  assert.equal(state.selectedId, '');
+  await portal.select(one.id);
+  assert.equal(state.instance.name, one.name);
+  portal.clearSelection();
+  await portal.loadInstances();
+  assert.equal(state.instance, null);
+  await portal.restore(two.id);
+  assert.equal(state.selectedId, '');
+  assert.deepEqual(calls.map(({ url }) => url), [`${root}/login`, ...Array(3).fill(`${root}/instances`)]);
+});
+
+test('MMUI opens only the named machine on direct login and restore', async () => {
+  const { portal, state } = fixture({
+    [login]: { token: 'machine-token' }, [list]: [one, two],
+  }, null, { dashboardOwnsDetails: true });
+  await portal.signIn({ mode: 'instance', username: two.name, password: 'example' });
+  assert.equal(state.selectedId, two.id);
+  await portal.restore(one.id);
+  assert.equal(state.selectedId, two.id);
+  assert.deepEqual(state.instances.map(vm => vm.id), [two.id]);
+});
+
 test('MMUI restores only the authorized selection without fetching a second copy of detail or tasks', async () => {
   const { portal, state, calls } = fixture({
     [list]: [{ ...one, id: 1 }, { ...two, id: 2 }],

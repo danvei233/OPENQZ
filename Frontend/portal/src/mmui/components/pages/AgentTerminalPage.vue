@@ -1,11 +1,15 @@
 <template>
-  <div class="terminal-page">
+  <ConsolePage title="终端管理">
+    <template #summary>
+      <span>云主机</span>
+      <strong class="machine-name">{{ store.host.name }}</strong>
+    </template>
     <a-card :bordered="false" :body-style="{ padding: 0 }" class="terminal-card">
       <RemoteTerminal :connect="store.connectGuestTerminal">
         <template #toolbar="{ status, running, connected, toggle, interrupt, clear }">
           <header class="toolbar">
             <div class="title">
-              <CodeOutlined /><strong>虚拟机终端</strong>
+              <img :src="consoleIcon" alt="" /><strong>虚拟机终端</strong>
               <a-badge :status="connected ? 'success' : running ? 'processing' : 'default'" :text="status" role="status" />
             </div>
             <div class="actions">
@@ -20,10 +24,10 @@
       </RemoteTerminal>
     </a-card>
     <a-card :bordered="false" class="agent-card">
-      <header class="toolbar">
-        <div class="title"><ApiOutlined /><strong>接入本机 Agent</strong></div>
-        <a :href="guide" target="_blank" rel="noopener noreferrer">查看接入说明 <ExportOutlined /></a>
-      </header>
+      <template #title><img :src="fileIcon" alt="" />接入本机 Agent</template>
+      <template #extra>
+        <a :href="guide" target="_blank" rel="noopener noreferrer">接入说明 <ExportOutlined /></a>
+      </template>
       <p>将提示词发给本机 Agent，它会按说明下载 oqc，使用当前实例的面板账号登录。</p>
       <div class="setup">
         <div class="actions">
@@ -34,13 +38,16 @@
       </div>
       <div class="hint"><LockOutlined />提示词包含 {{ store.host.name }} 的面板账号和密码，仅分享给可信的 Agent。</div>
     </a-card>
-  </div>
+  </ConsolePage>
 </template>
 
 <script setup>
 import { onBeforeUnmount, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { ApiOutlined, ClearOutlined, CodeOutlined, CopyOutlined, DisconnectOutlined, DownloadOutlined, ExportOutlined, LockOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { ClearOutlined, CopyOutlined, DisconnectOutlined, DownloadOutlined, ExportOutlined, LockOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import ConsolePage from './ConsolePage.vue'
+import consoleIcon from '@/assets/iconly-glass/console.svg'
+import fileIcon from '@/assets/iconly-glass/file.svg'
 import { useDashboardStore } from '@/stores/dashboard'
 import { RemoteTerminal } from '../../../remote-terminal.js'
 
@@ -73,22 +80,21 @@ async function copyPrompt() {
 </script>
 
 <style scoped>
-.terminal-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; margin: 8px; container-type: inline-size; }
-.terminal-card, .agent-card { background: var(--mmui-card-bg); overflow: hidden; }
+.machine-name { max-width: 38vw; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; color: var(--mmui-card-title); }
 .terminal-card :deep(section) { padding: 0 !important; }
 .terminal-card :deep(.terminal-pane) { height: clamp(300px, 50vh, 760px) !important; border-radius: 0 !important; padding: 16px 18px !important; }
 .toolbar, .setup, .actions, .title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .toolbar, .setup { justify-content: space-between; gap: 14px; }
-.terminal-card .toolbar { padding: 16px 22px; }
-.title { font-size: 17px; min-width: 0; overflow-wrap: anywhere; }
-.title > .anticon { color: var(--mmui-primary-color, #526aff); font-size: 20px; }
-.agent-card p, .hint { color: var(--mmui-text-secondary); line-height: 1.65; }
-.agent-card p { margin: 10px 0 18px; }
+.terminal-card .toolbar { min-height: var(--mmui-card-head-height); padding: 12px var(--inset); }
+.title { font-size: var(--mmui-font-size-title); min-width: 0; color: var(--mmui-card-title); overflow-wrap: anywhere; }
+.title > img { width: 28px; height: 28px; object-fit: contain; }
+.agent-card p, .hint { color: var(--mmui-text-soft); line-height: 1.65; }
+.agent-card p { margin: 0 0 18px; }
 .hint { margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
 .hint .anticon { margin-right: 5px; }
 .actions :deep(.ant-select) { width: 174px; }
-@container (max-width: 540px) {
-  .terminal-card .toolbar, .agent-card :deep(.ant-card-body) { padding: 14px; }
+@container console-page (max-width: 540px) {
+  .terminal-card .toolbar { padding: 14px var(--inset); }
   .terminal-card :deep(.terminal-pane) { padding: 10px !important; }
   .actions { width: 100%; gap: 6px; }
   .actions :deep(.ant-btn) { flex: 1; padding-inline: 6px; }

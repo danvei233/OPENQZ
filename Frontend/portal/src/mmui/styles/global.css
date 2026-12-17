@@ -237,69 +237,29 @@ body *::-webkit-scrollbar-corner {
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
-.mmui-bg img {
-  position: absolute;
-  opacity: 1;
-  pointer-events: none;
-}
-
-.mmui-bg img:first-child {
-  left: 85px;
-  bottom: 100px;
-  height: 303px;
-}
-
-.mmui-bg img:nth-child(2) {
-  right: -45px;
-  bottom: -68px;
-  height: 303px;
-}
-
-.mmui-bg img:nth-child(3) {
-  left: 0;
-  bottom: 0;
-  width: 331px;
-}
-
 .mmui-bg {
   pointer-events: none;
   position: fixed;
-  inset-block-start: 0;
-  inset-inline-start: 0;
+  inset: 0;
   z-index: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
   background: var(--mmui-page-gradient);
 }
 
-.mmui-theme-root[data-mmui-theme='light'] .mmui-bg::before,
-.mmui-theme-root[data-mmui-theme='light'] .mmui-bg::after {
-  position: absolute;
-  content: '';
-  pointer-events: none;
-  opacity: 1;
-  filter: blur(4px);
+.mmui-theme-root[data-mmui-theme='light'] .mmui-bg {
+  background: #eaf2ff url('../assets/sky-waves.svg') center / 100% 100% no-repeat;
 }
 
-.mmui-theme-root[data-mmui-theme='light'] .mmui-bg::before {
-  top: 18px;
-  left: -52px;
-  width: 280px;
-  height: 150px;
-  background: radial-gradient(circle at 48% 46%, rgba(var(--mmui-accent-blue-rgb), 0.16) 0%, rgba(var(--mmui-accent-blue-rgb), 0.07) 28%, rgba(var(--mmui-accent-blue-rgb), 0) 70%);
-  border-radius: 50%;
-  transform: rotate(-10deg);
-}
-
-.mmui-theme-root[data-mmui-theme='light'] .mmui-bg::after {
-  top: 8px;
-  right: -18px;
-  width: 250px;
-  height: 138px;
-  background: radial-gradient(circle at 52% 40%, rgba(var(--mmui-accent-blue-rgb), 0.12) 0%, rgba(var(--mmui-accent-blue-rgb), 0.05) 30%, rgba(var(--mmui-accent-blue-rgb), 0) 72%);
-  border-radius: 50%;
-  transform: rotate(8deg);
+/* Frost the surface only: 70% transparent, with the component's own outline and shadow. */
+.mmui-theme-root[data-mmui-theme='light']:not([data-card-material='original']) :is(
+  .ant-card, .monitor-page__remote-panel, .monitor-page__chart-card, .monitor-page__preview,
+  .network-page__focus-shell, .network-page__table-card
+) {
+  --mmui-text-soft: #44536d;
+  --mmui-text-muted: #53627c;
+  --mmui-monitor-unit: #53627c;
+  background: var(--glass-surface, rgb(255 255 255 / var(--glass-alpha, .3))) !important;
+  -webkit-backdrop-filter: var(--glass-blur, blur(24px) saturate(155%));
+  backdrop-filter: var(--glass-blur, blur(24px) saturate(155%));
 }
 
 .mmui-header.ant-layout-header {
