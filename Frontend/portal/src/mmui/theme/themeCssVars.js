@@ -9,7 +9,7 @@ export function getMmuiCssVars(mode) {
   return {
     '--mmui-page-gradient': isDark
       ? 'linear-gradient(#141414, #000000 28%)'
-      : 'radial-gradient(circle at 18% 0%, rgba(68, 96, 255, 0.16) 0%, rgba(68, 96, 255, 0) 19%), radial-gradient(circle at 84% 3%, rgba(118, 136, 255, 0.13) 0%, rgba(118, 136, 255, 0) 17%), linear-gradient(180deg, #f7f8ff 0%, #fbfcff 22%, #ffffff 58%, #fbfcff 100%)',
+      : '#eaf2ff',
     '--mmui-header-bg': components.Layout?.headerBg ?? token.colorBgElevated,
     '--mmui-shell-border': token.colorBorderSecondary,
     '--mmui-sidebar-text': components.Menu?.itemColor ?? token.colorTextSecondary,

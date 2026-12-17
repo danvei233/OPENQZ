@@ -6,6 +6,12 @@
     </a>
 
     <ul class="mmui-sidebar-list">
+      <li v-if="portal?.canSwitch.value" class="mmui-sidebar-list__entry">
+        <button type="button" class="mmui-sidebar-item" aria-label="切换云主机" @click="portal.showInstances">
+          <span class="mmui-sidebar-item__icon"><SwapOutlined /></span>
+          <span class="mmui-sidebar-item__label">切换云主机</span>
+        </button>
+      </li>
       <li
         v-for="entry in sidebarEntries"
         :key="entry.key"
@@ -28,6 +34,13 @@
           >
             <RightOutlined />
           </span>
+        </button>
+      </li>
+      <li v-if="portal" class="mmui-sidebar-list__entry">
+        <button type="button" class="mmui-sidebar-item" aria-label="任务记录" @click="openTasks">
+          <span class="mmui-sidebar-item__icon"><UnorderedListOutlined /></span>
+          <span class="mmui-sidebar-item__label">任务记录</span>
+          <a-badge v-if="!collapsed" :count="portal.pendingTaskCount.value" />
         </button>
       </li>
     </ul>
@@ -63,6 +76,8 @@ import {
   DoubleRightOutlined,
   LogoutOutlined,
   RightOutlined,
+  SwapOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons-vue';
 import BrandLogo from '@/components/layout/BrandLogo.vue';
 import { mmuiSidebarEntries } from '@/config/navigation';
@@ -87,11 +102,21 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['select', 'toggle-sidebar']);
+const emit = defineEmits(['select', 'toggle-sidebar', 'dismiss']);
 const signOut = inject('mmui:signOut', () => window.history.back());
-const { embedded } = useConsoleContext();
+const portal = inject('mmui:portalActions', null);
+const { embedded, canWrite } = useConsoleContext();
 
-const store=useDashboardStore();const sidebarEntries=computed(()=>mmuiSidebarEntries.filter(e=>!['guest','terminal'].includes(e.key)||store.host.controllerVersion==='新的')); 
+const store = useDashboardStore();
+const sidebarEntries = computed(() => mmuiSidebarEntries.filter(({ key }) => {
+  if (key === 'terminal' && !canWrite.value) return false;
+  return !['guest', 'terminal'].includes(key) || store.host.controllerVersion === '新的';
+}));
+
+function openTasks() {
+  emit('dismiss');
+  portal.openTaskHistory();
+}
 
 function resolveEntryTarget(entry) {
   return entry.key;

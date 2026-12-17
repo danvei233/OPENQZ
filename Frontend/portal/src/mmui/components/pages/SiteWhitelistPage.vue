@@ -9,7 +9,7 @@
       :progress-percent="sitePercent"
       :stat-cards="heroStatCards"
       :compact-summary-items="heroCompactSummaryItems"
-      :hero-image="siteHeroImage"
+      illustration="site"
       help-text="挂机宝建站通过域名白名单放行访问；请先解析到主机 IP，再在云主机内绑定域名。"
       help-aria-label="挂机宝建站说明"
       hide-subtitle-on-compact
@@ -311,7 +311,6 @@ import { useCompactPageMode } from '@/components/pages/useCompactPageMode';
 import { useActionLocks } from '@/composables/useActionLocks';
 import { useNetworkRulePage } from '@/composables/useNetworkRulePage';
 import { splitHostPort } from '@/utils/remoteAccess';
-import siteHeroImage from '@/assets/page-hero/site-hero.png';
 
 const props = defineProps({
   page: {

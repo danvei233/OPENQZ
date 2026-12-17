@@ -1,20 +1,7 @@
 <template>
   <a-spin :spinning="store.loading && !store.ready">
     <a-layout class="mmui-app">
-      <div class="mmui-bg" aria-hidden="true">
-        <img
-          alt="background"
-          src="https://mdn.alipayobjects.com/yuyan_qk0oxh/afts/img/D2LWSqNny4sAAAAAAAAAAAAAFl94AQBr"
-        />
-        <img
-          alt="background"
-          src="https://mdn.alipayobjects.com/yuyan_qk0oxh/afts/img/C2TWRpJpiC0AAAAAAAAAAAAAFl94AQBr"
-        />
-        <img
-          alt="background"
-          src="https://mdn.alipayobjects.com/yuyan_qk0oxh/afts/img/F6vSTbj8KpYAAAAAAAAAAAAAFl94AQBr"
-        />
-      </div>
+      <div class="mmui-bg" aria-hidden="true"></div>
 
       <MmuiHeader
         :title="pageTitle"
@@ -261,13 +248,7 @@
                         </div>
 
                         <div class="dashboard-page__visual">
-                          <div
-                            class="dashboard-page__visual-screen"
-                            :class="{
-                              'is-dark-art': !store.host.image && isDarkTheme,
-                              'is-light-art': !store.host.image && !isDarkTheme,
-                            }"
-                          >
+                          <div class="dashboard-page__visual-screen">
                             <img
                               v-if="store.host.image"
                               :src="store.host.image"
@@ -275,15 +256,7 @@
                               draggable="false"
                               @dragstart.prevent
                             />
-                            <template v-else>
-                              <img
-                                class="dashboard-page__server-art"
-                                src="/images/home-server-cloud.png"
-                                alt=""
-                                draggable="false"
-                                @dragstart.prevent
-                              />
-                            </template>
+                            <ServerIllustration v-else :running="hostStatusTone === 'success'" />
                           </div>
                         </div>
                       </div>
@@ -603,7 +576,8 @@
         class="mmui-mobile-drawer"
         root-class-name="mmui-mobile-drawer-root"
       >
-        <MmuiSidebar :active-key="activePageKey" :collapsed="false" @select="handlePageSelect" @toggle-sidebar="handleMenuToggle" />
+        <MmuiSidebar :active-key="activePageKey" :collapsed="false" :title="consoleTitle" :logo="consoleLogo"
+          @select="handlePageSelect" @toggle-sidebar="mobileSidebarOpen = false" @dismiss="mobileSidebarOpen = false" />
       </a-drawer>
 
       <a-modal
@@ -890,7 +864,7 @@ import linuxIconSvg from 'simple-icons/icons/linux.svg?raw';
 import rockylinuxIconSvg from 'simple-icons/icons/rockylinux.svg?raw';
 import ubuntuIconSvg from 'simple-icons/icons/ubuntu.svg?raw';
 import { buildShareInfoText } from '@/utils/shareInfo';
-import { useThemeMode } from '@/composables/useThemeMode';
+import ServerIllustration from '@/components/home/ServerIllustration.vue';
 import { useConsoleContext } from '@/composables/useConsoleContext';
 import { useActionLocks } from '@/composables/useActionLocks';
 import { passwordBounds, validateChangedPassword } from '@/utils/passwordRules';
@@ -907,7 +881,6 @@ import {
 } from '@/utils/remoteAccess';
 
 const store = useDashboardStore();
-const themeMode = useThemeMode();
 const { canWrite, active } = useConsoleContext();
 const { openVncConsole, downloadRdpLoginScript } = useRemoteConnection();
 const { message, modal } = App.useApp();
@@ -1032,7 +1005,6 @@ const pageTitle = computed(() => (
     ? consoleTitle.value
     : (mmuiPageMeta[activePageKey.value]?.title || consoleTitle.value)
 ));
-const isDarkTheme = computed(() => themeMode.isDark.value);
 
 const latestCpu = computed(() => getLastMetric(store.monitors.cpu));
 const latestMemory = computed(() => getLastMetric(store.monitors.memory));
@@ -1494,6 +1466,7 @@ function handlePageSelect(key) {
   }
 
   activePageKey.value = key;
+  window.scrollTo(0, 0);
 
   if (!isDesktopViewport.value) {
     mobileSidebarOpen.value = false;
@@ -2940,46 +2913,15 @@ onBeforeUnmount(() => {
 }
 
 .dashboard-page__visual {
-  display: flex;
-  align-items: stretch;
   min-width: 0;
-  padding: var(--mmui-space-2) 0 0;
-  opacity: 1;
-  transform: translateX(0) scale(1);
-  transform-origin: right center;
-  visibility: visible;
-  transition:
-    opacity 0.1s ease-out,
-    transform 0.14s ease-out,
-    visibility 0s linear 0s;
+  display: grid;
+  place-items: center;
 }
 
 .dashboard-page__visual-screen {
-  position: relative;
   width: 100%;
-  aspect-ratio: 363 / 236;
-  min-height: 0;
-  overflow: hidden;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.dashboard-page__visual-screen::after {
-  position: absolute;
-  top: 8%;
-  bottom: 8%;
-  left: 0;
-  width: 34%;
-  content: '';
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
-  pointer-events: none;
-  opacity: 0;
-}
-
-.dashboard-page__visual-screen.is-light-art {
-  background:
-    radial-gradient(circle at 54% 32%, rgba(var(--mmui-accent-blue-rgb), 0.12), transparent 42%);
+  max-width: 310px;
+  aspect-ratio: 360 / 300;
 }
 
 .dashboard-page__visual-screen > img {
@@ -2991,22 +2933,16 @@ onBeforeUnmount(() => {
   -webkit-user-drag: none;
 }
 
-.dashboard-page__visual-screen > .dashboard-page__server-art {
-  object-fit: contain;
-  transform: scale(1.16) translate(4px, -2px);
-  filter: drop-shadow(0 18px 28px rgba(var(--mmui-accent-blue-rgb), 0.18));
+@container dashboard-overview (min-width: 541px) and (max-width: 680px) {
+  .dashboard-page__overview-main {
+    grid-template-columns: minmax(0, 1fr) 34%;
+    gap: 12px;
+  }
+
+  .dashboard-page__server-tags { flex-wrap: wrap; }
 }
 
-.dashboard-page__visual-screen.is-dark-art > .dashboard-page__server-art {
-  opacity: 0.84;
-  filter:
-    brightness(0.68)
-    contrast(1.06)
-    saturate(0.88)
-    drop-shadow(0 18px 30px rgba(18, 38, 94, 0.3));
-}
-
-@container dashboard-overview (max-width: 620px) {
+@container dashboard-overview (max-width: 540px) {
   .dashboard-page__overview-main {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
@@ -4108,18 +4044,9 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1023px) {
-  .dashboard-page__overview-main {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .dashboard-page__status-list {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-
-  .dashboard-page__visual {
-    display: none;
-  }
-
 }
 
 @media (max-width: 1180px) {

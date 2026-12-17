@@ -9,7 +9,7 @@
       :progress-percent="mappedPercent"
       :stat-cards="heroStatCards"
       :compact-summary-items="heroCompactSummaryItems"
-      :hero-image="portHeroImage"
+      illustration="port"
       help-text="端口映射用于把公网端口转发到云主机内服务端口。可搜索服务名、端口和 IP；系统创建条目默认只读。"
       help-aria-label="端口映射说明"
       hide-subtitle-on-compact
@@ -487,7 +487,6 @@ import {
 } from '@ant-design/icons-vue';
 import { useDashboardStore } from '@/stores/dashboard';
 import ResourcePageHero from '@/components/pages/ResourcePageHero.vue';
-import portHeroImage from '@/assets/page-hero/port-hero.png';
 import { useActionLocks } from '@/composables/useActionLocks';
 import { useNetworkRulePage } from '@/composables/useNetworkRulePage';
 import { splitHostPort } from '@/utils/remoteAccess';

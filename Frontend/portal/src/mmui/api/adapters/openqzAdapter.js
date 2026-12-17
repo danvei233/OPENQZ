@@ -18,6 +18,9 @@ const labels = {
   failed: '异常',
   unknown: '状态未知',
 }
+export function stateText(state) {
+  return labels[state] || state || labels.unknown
+}
 const numericStates = { running: 2, stopped: 3, provisioning: 1, reinstalling: 4, failed: 5 }
 const finiteSample = (value) => {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null
@@ -121,10 +124,6 @@ async function request(path, { method = 'GET', body, signal, retryOnRotation = t
     throw Object.assign(new Error(result?.error || `请求失败（${response.status}）。`), { status: response.status })
   }
   return result
-}
-
-function stateText(state) {
-  return labels[state] || state || labels.unknown
 }
 
 function powerState(state) {

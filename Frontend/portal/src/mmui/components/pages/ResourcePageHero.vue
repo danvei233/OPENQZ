@@ -2,7 +2,6 @@
   <section
     class="resource-hero"
     :class="{
-      'is-plain': !heroImage,
       'has-compact-summary': normalizedCompactSummaryItems.length,
       'hide-subtitle-on-compact': hideSubtitleOnCompact,
     }"
@@ -72,8 +71,8 @@
       </div>
     </div>
 
-    <div v-if="heroImage" class="resource-hero__visual" aria-hidden="true">
-      <img class="resource-hero__image" :src="heroImage" alt="" />
+    <div class="resource-hero__visual" aria-hidden="true">
+      <ResourceIllustration :kind="illustration" />
     </div>
   </section>
 </template>
@@ -81,6 +80,7 @@
 <script setup>
 import { InfoCircleOutlined } from '@ant-design/icons-vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import ResourceIllustration from './ResourceIllustration.vue';
 
 const props = defineProps({
   title: {
@@ -111,9 +111,9 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
-  heroImage: {
+  illustration: {
     type: String,
-    default: '',
+    required: true,
   },
   helpText: {
     type: String,
@@ -249,6 +249,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .resource-hero {
+  container-type: inline-size;
   position: relative;
   display: block;
   margin: 0 8px 28px;
@@ -263,7 +264,7 @@ onBeforeUnmount(() => {
   display: grid;
   align-content: start;
   gap: 14px;
-  width: min(100%, 720px);
+  width: min(100%, 640px);
   min-width: 0;
 }
 
@@ -427,26 +428,20 @@ onBeforeUnmount(() => {
 
 .resource-hero__visual {
   position: absolute;
-  z-index: -1;
-  top: 0;
+  top: -12px;
   right: 0;
-  width: clamp(200px, 16vw, 400px);
-  height: auto;
-  overflow: visible;
-  pointer-events: none;
+  width: min(430px, 100% - 640px);
+  height: calc(100% + 24px);
 }
 
-.resource-hero__image {
-  display: block;
-  width: 100%;
-  height: auto;
-  object-fit: contain;
-  object-position: right top;
-  opacity: 0.6;
-  filter: drop-shadow(0 22px 36px rgba(67, 103, 190, 0.12));
-  mask-image: linear-gradient(90deg, transparent 0, #000 24%, #000 100%);
-  transform: scale(2);
-  transform-origin: right top;
+@container (min-width: 660px) and (max-width: 825px) {
+  .resource-hero__visual {
+    width: 176px;
+    height: 108px;
+  }
+  .resource-hero__subtitle {
+    max-width: calc(100% - 180px);
+  }
 }
 
 @media (max-width: 1023px) {

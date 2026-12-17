@@ -225,6 +225,7 @@ const { active } = useConsoleContext();
 const { isActionLoading, runWithActionLoading } = useActionLocks();
 const chartElements = new Map();
 const charts = new Map();
+let chartObserver;
 const detailOpen = ref(false);
 const detailType = ref('screen');
 const detailLoading = ref(false);
@@ -550,24 +551,14 @@ function readThemeVar(name, fallback) {
 }
 
 function setChartRef(key, el) {
-  if (!el) {
-    chartElements.delete(key);
-    return;
-  }
-
-  chartElements.set(key, el);
-  nextTick(() => renderChartByKey(key));
+  // Vue re-invokes function refs on every patch, including preview visibility
+  // and animated numbers. Only bind the element here; data drives setOption.
+  if (el) chartElements.set(key, el);
+  else chartElements.delete(key);
 }
 
 function renderCharts() {
   monitorCards.value.forEach((item) => renderMetricChart(item));
-}
-
-function renderChartByKey(key) {
-  const item = monitorCards.value.find((entry) => entry.key === key);
-  if (item) {
-    renderMetricChart(item);
-  }
 }
 
 function renderMetricChart(item) {
@@ -687,9 +678,15 @@ function renderMetricChart(item) {
   });
 }
 
-function resizeCharts() {
-  charts.forEach((chart) => chart.resize());
-  historyChart?.resize();
+function resizeCharts(entries) {
+  for (const { target, contentRect } of entries) {
+    const chart = echarts.getInstanceByDom(target);
+    if (!chart || !contentRect.width || !contentRect.height) continue;
+    if (Math.abs(chart.getWidth() - contentRect.width) >= 1 ||
+        Math.abs(chart.getHeight() - contentRect.height) >= 1) {
+      chart.resize();
+    }
+  }
 }
 
 function getMetricTargets() {
@@ -806,19 +803,23 @@ function animatePerformanceIndicator() {
 
 onMounted(() => {
   syncMetricReadouts({ syncPerformance: false });
-  nextTick(() => {
-    renderCharts();
-    animatePerformanceIndicator();
-  });
+  renderCharts();
+  animatePerformanceIndicator();
+  chartObserver = new ResizeObserver(resizeCharts);
+  chartElements.forEach(el => chartObserver.observe(el));
   if (active.value && host.value.id) store.refreshMonitor().catch(() => {});
   document.addEventListener('visibilitychange', onVisibilityChange);
-  window.addEventListener('resize', resizeCharts);
+});
+
+watch(historyElement, (element, previous) => {
+  if (previous) chartObserver?.unobserve(previous);
+  if (element) chartObserver?.observe(element);
 });
 
 onBeforeUnmount(() => {
   window.cancelAnimationFrame(metricAnimationFrame);
   window.cancelAnimationFrame(performanceAnimationFrame);
-  window.removeEventListener('resize', resizeCharts);
+  chartObserver?.disconnect();
   charts.forEach((chart) => chart.dispose());
   charts.clear();
   chartElements.clear();

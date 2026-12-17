@@ -150,18 +150,24 @@ export function createPortalSession(state, api, storage, { dashboardOwnsDetails 
       if (version !== sessionVersion) return;
       state.instances = mode === 'instance' ? received.filter(({ name }) => name === instanceName).slice(0, 1) : received;
       const selected = preferredId || state.selectedId;
-      const id = state.instances.find((entry) => String(entry.id) === String(selected))?.id ?? state.instances[0]?.id;
+      const matched = state.instances.find((entry) => String(entry.id) === String(selected));
+      // A customer must choose a machine, including when an old selection is no longer authorized.
+      const id = matched?.id ?? (mode === 'instance' || !dashboardOwnsDetails ? state.instances[0]?.id : undefined);
       if (id) {
         await select(id);
       } else {
-        refreshVersion++;
-        Object.assign(state, { selectedId: '', instance: null, tasks: [], detailLoading: false });
+        clearSelection();
       }
     } catch (error) {
       if (version === sessionVersion) handleError(error);
     } finally {
       if (version === sessionVersion) state.listLoading = false;
     }
+  }
+
+  function clearSelection() {
+    refreshVersion++;
+    Object.assign(state, { selectedId: '', instance: null, tasks: [], detailLoading: false });
   }
 
   async function select(id) {
@@ -251,6 +257,6 @@ export function createPortalSession(state, api, storage, { dashboardOwnsDetails 
   return {
     signIn: (form) => authenticate(form, false),
     register: (form) => authenticate(form, true),
-    signOut, restore, loadInstances, select, refresh, perform,
+    signOut, restore, loadInstances, select, clearSelection, refresh, perform,
   };
 }

@@ -22,6 +22,7 @@
       </a>
     </div>
     <div class="mmui-header__right">
+      <DevCardMaterial v-if="DevCardMaterial && !isDark" />
       <a-button
         class="header-icon-button"
         type="text"
@@ -42,6 +43,7 @@ import {
 } from '@ant-design/icons-vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import BrandLogo from '@/components/layout/BrandLogo.vue';
+import DevCardMaterial from '@/dev/cardMaterial';
 import { useThemeMode } from '@/composables/useThemeMode';
 import { useConsoleContext } from '@/composables/useConsoleContext';
 

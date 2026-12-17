@@ -1,0 +1,9 @@
+.mmui-theme-root[data-card-material='liquid'] {
+  --glass-fill: color-mix(in srgb, var(--mmui-card-surface) calc(100% * var(--glass-alpha)), transparent);
+  --glass-light: calc(var(--glass-alpha) * (1 - var(--glass-alpha)));
+  --glass-blur: blur(7px) saturate(175%) contrast(102%);
+  --glass-surface:
+    radial-gradient(90% 85% at 4% -10%, rgb(255 255 255 / calc(3 * var(--glass-light))), transparent 72%),
+    radial-gradient(67% 115% at 105% 125%, rgb(173 212 255 / calc(2.5 * var(--glass-light))), transparent 80%),
+    linear-gradient(131deg, var(--glass-fill), rgb(221 235 255 / calc(var(--glass-alpha) - .65 * var(--glass-light))) 54%, var(--glass-fill));
+}
