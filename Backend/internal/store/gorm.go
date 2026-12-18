@@ -512,7 +512,7 @@ func (s *Store) SaveExpirySettings(ctx context.Context, settings master.ExpirySe
 func (s *Store) ExpiryCandidates(ctx context.Context, now time.Time) ([]master.Instance, error) {
 	var rows []instanceRow
 	err := s.db.WithContext(ctx).Where("busy_task = 0").
-		Where("(expiry_status IN ? OR (COALESCE(expiry_status, '') = '' AND expires_at <= ? AND state IN ?))",
+		Where("(expiry_status IN ? OR (expires_at <= ? AND ((COALESCE(expiry_status, '') = '' AND state IN ?) OR (expiry_status = 'applied' AND state = 'suspended' AND expiry_deadline = expires_at))))",
 			[]string{"applying", "restoring"}, now, []string{"running", "stopped"}).
 		Order("id").Find(&rows).Error
 	out := make([]master.Instance, 0, len(rows))
@@ -529,7 +529,17 @@ func (s *Store) SetInstanceExpiry(ctx context.Context, id string, expiresAt *tim
 		query = query.Where("busy_task = 0 AND expiry_status = ?", "applied")
 		return changed(query.Updates(values), master.ErrConflict)
 	}
-	return translate(query.Updates(values).Error)
+	result := query.Where("state <> ?", "deleting").Updates(values)
+	if result.Error == nil && result.RowsAffected == 0 {
+		i, err := s.Instance(ctx, id)
+		if err != nil {
+			return err
+		}
+		if i.State == "deleting" {
+			return master.ErrConflict
+		}
+	}
+	return translate(result.Error)
 }
 func (s *Store) SetExpirySnapshot(ctx context.Context, id string, snapshot master.ExpirySnapshot) error {
 	values := map[string]any{
@@ -650,6 +660,13 @@ func (s *Store) begin(ctx context.Context, i *master.Instance, t master.Task, cr
 				values["state"] = "recreating"
 			}
 			if t.Action == "delete" {
+				if expiryStatus == "applied" {
+					if i.ExpiresAt == nil {
+						q = q.Where("expires_at IS NULL")
+					} else {
+						q = q.Where("expires_at = ?", i.ExpiresAt)
+					}
+				}
 				q = q.Where("COALESCE(controller_host_id, 0) = ? AND COALESCE(controller_instance_id, 0) = ?", i.ControllerHostID, i.ControllerInstanceID)
 				values["state"] = "deleting"
 			}

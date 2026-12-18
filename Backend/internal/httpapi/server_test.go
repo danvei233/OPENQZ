@@ -108,6 +108,14 @@ func TestAdminProvisionAndPortalAuthorization(t *testing.T) {
 	}
 	nodeID := businessID(t, asMap(n)["id"])
 	req(http.MethodPut, admin+"/settings/expiry", token, fmt.Sprintf(`{"enabled":true,"action":"disconnect","gracePeriodHours":36,"rules":[{"nodeId":%s,"enabled":true,"action":"shutdown","gracePeriodHours":12}]}`, nodeID), 200)
+	req(http.MethodPut, admin+"/settings/expiry", token, `{"enabled":true,"action":"disconnect","stopAfterDays":7,"deleteAfterDays":7}`, 400)
+	req(http.MethodPut, admin+"/settings/expiry", token, fmt.Sprintf(`{"enabled":true,"action":"disconnect","stopAfterDays":7,"deleteAfterDays":14,"rules":[{"nodeId":%s,"enabled":true,"action":"shutdown","stopAfterDays":1,"deleteAfterDays":8}]}`, nodeID), 200)
+	saved := asMap(req(http.MethodGet, admin+"/settings/expiry", token, "", 200))
+	override := saved["rules"].([]any)[0].(map[string]any)
+	if saved["stopAfterDays"] != float64(7) || saved["deleteAfterDays"] != float64(14) || saved["deleteFrom"] == nil ||
+		override["stopAfterDays"] != float64(1) || override["deleteAfterDays"] != float64(8) || override["deleteFrom"] == nil {
+		t.Fatalf("unexpected saved expiry policy: %v", saved)
+	}
 	req(http.MethodPut, admin+"/settings/expiry", token, `{"enabled":true,"action":"delete","gracePeriodHours":12,"rules":[]}`, 400)
 	customer := asMap(req("POST", admin+"/customers", token, `{"username":"alice","displayName":"Alice","password":"sample-user"}`, 201))
 	job := asMap(req("POST", admin+"/instances", token, fmt.Sprintf(`{"name":"vm-one","nodeId":%s,"os":"noble","osType":"ubuntu","cpu":2,"memoryMB":1024,"diskGB":20,"osPassword":"sample-operating-system","panelPassword":"sample-panel"}`, nodeID), 202))

@@ -343,7 +343,10 @@ func (s *Server) expirySettings(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	writeBusinessJSON(c, http.StatusOK, settings)
+	writeBusinessJSON(c, http.StatusOK, struct {
+		master.ExpirySettings
+		Guard master.ExpiryGuard `json:"guard"`
+	}{settings, s.service.ExpiryGuard})
 }
 
 func (s *Server) saveExpirySettings(c *gin.Context) {
@@ -358,7 +361,7 @@ func (s *Server) saveExpirySettings(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	writeBusinessJSON(c, http.StatusOK, settings)
+	s.expirySettings(c)
 }
 
 func (s *Server) setInstanceExpiry(c *gin.Context) {

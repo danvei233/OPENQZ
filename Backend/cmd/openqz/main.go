@@ -105,6 +105,7 @@ func run() error {
 		client = managedClient
 	}
 	service := master.New(repository, client)
+	service.ExpiryGuard = master.ExpiryGuard{Disabled: !mode.expiryEnabled(), BlockDelete: mode.blockDelete, ArmOnSave: mode.armExpiryOnSave}
 	if key := os.Getenv("OPENQZ_LIGHTBOAT_API_KEY"); key != "" && !mode.readOnly {
 		if len(key) < 24 || strings.TrimSpace(key) != key {
 			log.Print("小黑财务接口已关闭：OPENQZ_LIGHTBOAT_API_KEY 至少 24 字节且首尾须无空格")

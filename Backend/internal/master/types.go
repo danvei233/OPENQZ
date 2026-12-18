@@ -79,14 +79,21 @@ func ReinstallDate(at time.Time) int {
 }
 
 type ExpiryRule struct {
-	NodeID           string `json:"nodeId" binding:"required"`
-	Enabled          bool   `json:"enabled"`
-	Action           string `json:"action" binding:"required,oneof=shutdown disconnect"`
-	GracePeriodHours int    `json:"gracePeriodHours" binding:"min=0,max=8760"`
+	NodeID           string     `json:"nodeId" binding:"required"`
+	Enabled          bool       `json:"enabled"`
+	Action           string     `json:"action" binding:"required,oneof=shutdown disconnect"`
+	StopAfterDays    int        `json:"stopAfterDays"`
+	DeleteAfterDays  int        `json:"deleteAfterDays"`
+	DeleteFrom       *time.Time `json:"deleteFrom,omitempty"`
+	GracePeriodHours int        `json:"gracePeriodHours" binding:"min=0,max=8760"`
 }
 type ExpirySettings struct {
+	EffectiveFrom    *time.Time   `json:"effectiveFrom,omitempty"`
 	Enabled          bool         `json:"enabled"`
 	Action           string       `json:"action" binding:"required,oneof=shutdown disconnect"`
+	StopAfterDays    int          `json:"stopAfterDays"`
+	DeleteAfterDays  int          `json:"deleteAfterDays"`
+	DeleteFrom       *time.Time   `json:"deleteFrom,omitempty"`
 	GracePeriodHours int          `json:"gracePeriodHours" binding:"min=0,max=8760"`
 	Rules            []ExpiryRule `json:"rules"`
 }

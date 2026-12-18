@@ -28,11 +28,12 @@ var validImage = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,159}$`)
 const dummyHash = "$2a$10$C6UzMDM.H6dfI/f/IKcEe.9wbc2aF8QTppzvrBzoZ1kgks3jOXk30O"
 
 type Service struct {
-	repo       Repository
-	node       NodeClient
-	Now        func() time.Time
-	expiryMu   sync.Mutex
-	portRanges sync.Map // controller ID -> *portRangeRead
+	repo        Repository
+	node        NodeClient
+	Now         func() time.Time
+	ExpiryGuard ExpiryGuard
+	expiryMu    sync.Mutex
+	portRanges  sync.Map // controller ID -> *portRangeRead
 }
 
 func New(repo Repository, node NodeClient) *Service {
@@ -239,16 +240,32 @@ func (s *Service) GetExpirySettings(ctx context.Context) (ExpirySettings, error)
 	return s.repo.ExpirySettings(ctx)
 }
 func (s *Service) SaveExpirySettings(ctx context.Context, settings ExpirySettings) error {
-	if !validExpiryAction(settings.Action) || settings.GracePeriodHours < 0 || settings.GracePeriodHours > 8760 {
-		return ErrInvalid
+	s.expiryMu.Lock()
+	defer s.expiryMu.Unlock()
+	previous, err := s.repo.ExpirySettings(ctx)
+	if err != nil {
+		return err
 	}
+	now := s.Now().UTC()
+	settings.EffectiveFrom = previous.EffectiveFrom
+	if s.ExpiryGuard.ArmOnSave && settings.EffectiveFrom == nil {
+		settings.EffectiveFrom = &now
+	}
+	if err := validateExpiryRule(settings.defaultRule()); err != nil {
+		return err
+	}
+	settings.DeleteFrom = deletionStart(settings.defaultRule(), previous.defaultRule(), now)
 	seen := make(map[string]struct{}, len(settings.Rules))
 	for index := range settings.Rules {
 		rule := &settings.Rules[index]
 		rule.NodeID = strings.TrimSpace(rule.NodeID)
-		if rule.NodeID == "" || !validExpiryAction(rule.Action) || rule.GracePeriodHours < 0 || rule.GracePeriodHours > 8760 {
+		if err := validateExpiryRule(*rule); err != nil {
+			return err
+		}
+		if rule.NodeID == "" {
 			return ErrInvalid
 		}
+		rule.DeleteFrom = deletionStart(*rule, resolveExpiryPolicy(previous, rule.NodeID), now)
 		if _, exists := seen[rule.NodeID]; exists {
 			return ErrInvalid
 		}
@@ -279,6 +296,9 @@ func (s *Service) SetInstanceExpiry(ctx context.Context, p Principal, id string,
 	if err != nil {
 		return err
 	}
+	if instance.State == "deleting" {
+		return conflict("INSTANCE_DELETING", "实例删除任务已提交，请查看任务中心。")
+	}
 	restore := instance.ExpiryStatus == "restoring" ||
 		(instance.ExpiryDeadline != nil && !now.After(instance.ExpiryDeadline.Add(time.Duration(instance.ExpiryGracePeriodHours)*time.Hour)))
 	return s.repo.SetInstanceExpiry(ctx, id, expiresAt, restore)
@@ -304,12 +324,18 @@ func (s *Service) ReleaseExpiry(ctx context.Context, p Principal, id string) err
 }
 
 func (s *Service) ProcessExpiry(ctx context.Context) error {
+	if s.ExpiryGuard.Disabled {
+		return nil
+	}
 	s.expiryMu.Lock()
 	defer s.expiryMu.Unlock()
 
 	settings, err := s.repo.ExpirySettings(ctx)
 	if err != nil {
 		return err
+	}
+	if s.ExpiryGuard.ArmOnSave && settings.EffectiveFrom == nil {
+		return nil
 	}
 	now := s.Now().UTC()
 	instances, err := s.repo.ExpiryCandidates(ctx, now)
@@ -333,11 +359,19 @@ func (s *Service) ProcessExpiry(ctx context.Context) error {
 			}
 			continue
 		}
-		if instance.ExpiresAt == nil || instance.ExpiresAt.After(now) {
+		if instance.ExpiresAt == nil || instance.ExpiresAt.After(now) || (settings.EffectiveFrom != nil && instance.ExpiresAt.Before(*settings.EffectiveFrom)) {
 			continue
 		}
 		policy := resolveExpiryPolicy(settings, instance.NodeID)
-		if !policy.Enabled {
+		if !policy.Enabled || validateExpiryRule(policy) != nil || now.Before(instance.ExpiresAt.AddDate(0, 0, policy.StopAfterDays)) {
+			continue
+		}
+		if instance.ExpiryStatus == "applied" {
+			if s.deletionDue(instance, policy, now) {
+				if _, err := s.manageInstance(ctx, instance.ID, Operation{Action: "delete"}, instance.ExpiresAt); err != nil {
+					failures = append(failures, fmt.Errorf("delete expired instance %s: %w", instance.ID, err))
+				}
+			}
 			continue
 		}
 		if applyErr := s.beginExpiry(ctx, instance, policy, now); applyErr != nil {
@@ -348,13 +382,12 @@ func (s *Service) ProcessExpiry(ctx context.Context) error {
 }
 
 func resolveExpiryPolicy(settings ExpirySettings, nodeID string) ExpiryRule {
-	policy := ExpiryRule{Enabled: settings.Enabled, Action: settings.Action, GracePeriodHours: settings.GracePeriodHours}
 	for _, rule := range settings.Rules {
 		if rule.NodeID == nodeID {
 			return rule
 		}
 	}
-	return policy
+	return settings.defaultRule()
 }
 
 func (s *Service) beginExpiry(ctx context.Context, instance Instance, policy ExpiryRule, now time.Time) error {
@@ -370,7 +403,7 @@ func (s *Service) beginExpiry(ctx context.Context, instance Instance, policy Exp
 		return domain.ErrNodeState
 	}
 	snapshot := ExpirySnapshot{
-		Status: "applying", Action: policy.Action, GracePeriodHours: policy.GracePeriodHours,
+		Status: "applying", Action: policy.Action, GracePeriodHours: policy.StopAfterDays*24 + policy.GracePeriodHours,
 		PreviousState: state.State, PreviousNetworkDisabled: instance.NetworkDisabled,
 		Deadline: *instance.ExpiresAt, AppliedAt: now,
 	}
@@ -404,18 +437,22 @@ func (s *Service) applyExpirySnapshot(ctx context.Context, instance Instance, re
 					break
 				}
 			}
-			result, err := s.node.Execute(ctx, node, instance, Operation{Action: "stop"})
+			result, err := s.node.Execute(ctx, node, instance, Operation{Action: "stop", TaskID: randomID()})
 			if err != nil {
 				return err
 			}
-			if result.Pending {
+			if result.Pending || result.State != "stopped" {
 				return nil
 			}
 		}
 	case "disconnect":
 		if !instance.ExpiryPreviousNetworkDisabled {
-			if _, err := s.node.Execute(ctx, node, instance, Operation{Action: "disconnect"}); err != nil {
+			result, err := s.node.Execute(ctx, node, instance, Operation{Action: "disconnect", TaskID: randomID()})
+			if err != nil {
 				return err
+			}
+			if result.Pending {
+				return nil
 			}
 		}
 	default:
@@ -445,7 +482,7 @@ func (s *Service) restoreExpired(ctx context.Context, instance Instance) error {
 		}
 	case "disconnect":
 		if !instance.ExpiryPreviousNetworkDisabled {
-			if _, err := s.node.Execute(ctx, node, instance, Operation{Action: "connect"}); err != nil {
+			if _, err := s.node.Execute(ctx, node, instance, Operation{Action: "connect", TaskID: randomID()}); err != nil {
 				return err
 			}
 		}
@@ -795,6 +832,10 @@ func (s *Service) UpdateInstanceRemark(ctx context.Context, id, remark string) (
 }
 
 func (s *Service) ManageInstance(ctx context.Context, id string, op Operation) (Task, error) {
+	return s.manageInstance(ctx, id, op, nil)
+}
+
+func (s *Service) manageInstance(ctx context.Context, id string, op Operation, expectedExpiry *time.Time) (Task, error) {
 	if op.Action != "delete" && op.Action != "update" {
 		return Task{}, ErrInvalid
 	}
@@ -809,6 +850,9 @@ func (s *Service) ManageInstance(ctx context.Context, id string, op Operation) (
 		return Task{}, err
 	}
 	conflictInstance := i
+	if expectedExpiry != nil && !sameSuspension(i, *expectedExpiry) {
+		return Task{}, ErrConflict
+	}
 	if op.Action == "delete" && conflictInstance.ExpiryStatus == "applied" {
 		conflictInstance.ExpiryStatus = ""
 	}
@@ -841,6 +885,9 @@ func (s *Service) ManageInstance(ctx context.Context, id string, op Operation) (
 			i, err = s.repo.Instance(ctx, id)
 			if err != nil {
 				return Task{}, err
+			}
+			if expectedExpiry != nil && !sameSuspension(i, *expectedExpiry) {
+				return Task{}, ErrConflict
 			}
 		}
 	}

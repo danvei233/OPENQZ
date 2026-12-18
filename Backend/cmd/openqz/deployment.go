@@ -9,7 +9,7 @@ import (
 )
 
 type deploymentMode struct {
-	readOnly, disableExpiry, blockDelete bool
+	readOnly, disableExpiry, blockDelete, armExpiryOnSave bool
 }
 
 func readDeploymentMode() (deploymentMode, error) {
@@ -20,6 +20,7 @@ func readDeploymentMode() (deploymentMode, error) {
 	}{
 		{"OPENQZ_STAGING_READ_ONLY", &mode.readOnly},
 		{"OPENQZ_DISABLE_EXPIRY_SCHEDULER", &mode.disableExpiry},
+		{"OPENQZ_EXPIRY_ARM_ON_SAVE", &mode.armExpiryOnSave},
 		{"OPENQZ_BLOCK_INSTANCE_DELETE", &mode.blockDelete},
 	} {
 		if value := strings.TrimSpace(os.Getenv(flag.name)); value != "" {

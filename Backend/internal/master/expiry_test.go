@@ -213,6 +213,11 @@ func TestExpiryNodeRuleOverridesGlobalAndLateRenewalKeepsInstanceSuspended(t *te
 func TestExpirySettingsRejectInvalidActionsAndDuplicateNodeRules(t *testing.T) {
 	ctx, service, _, instance, _ := expiryFixture(t, time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
 	for _, settings := range []master.ExpirySettings{
+		{Enabled: true, Action: "shutdown", StopAfterDays: -1},
+		{Enabled: true, Action: "shutdown", DeleteAfterDays: -1},
+		{Enabled: true, Action: "disconnect", StopAfterDays: 7, DeleteAfterDays: 7},
+		{Enabled: true, Action: "disconnect", DeleteAfterDays: 3651},
+		{Action: "shutdown", Rules: []master.ExpiryRule{{NodeID: instance.NodeID, Enabled: true, Action: "shutdown", StopAfterDays: 7, DeleteAfterDays: 6}}},
 		{Enabled: true, Action: "delete", GracePeriodHours: 24},
 		{Enabled: true, Action: "shutdown", GracePeriodHours: 8761},
 		{Enabled: true, Action: "shutdown", GracePeriodHours: 24, Rules: []master.ExpiryRule{
@@ -223,6 +228,139 @@ func TestExpirySettingsRejectInvalidActionsAndDuplicateNodeRules(t *testing.T) {
 		if err := service.SaveExpirySettings(ctx, settings); err == nil {
 			t.Fatalf("invalid settings accepted: %#v", settings)
 		}
+	}
+}
+
+func TestExpiryStagesUseOriginalDeadlineAndRespectGuards(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	ctx, svc, node, vm, expiry := expiryFixture(t, now)
+	svc.Now = func() time.Time { return now }
+	settings := master.ExpirySettings{Action: "shutdown", Rules: []master.ExpiryRule{{
+		NodeID: vm.NodeID, Enabled: true, Action: "disconnect", StopAfterDays: 7, DeleteAfterDays: 14,
+	}}}
+	save := func() {
+		t.Helper()
+		if err := svc.SaveExpirySettings(ctx, settings); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(at time.Time) {
+		t.Helper()
+		now = at
+		if err := svc.ProcessExpiry(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	stop, remove := expiry.AddDate(0, 0, 7), expiry.AddDate(0, 0, 14)
+	run(stop.Add(-time.Second))
+	svc.ExpiryGuard.ArmOnSave = true
+	run(stop)
+	assertExpiryActions(t, node, "create")
+	svc.ExpiryGuard.ArmOnSave = false
+	run(stop)
+	save()
+	run(remove.Add(-time.Second))
+	svc.ExpiryGuard.BlockDelete = true
+	run(remove)
+	assertExpiryActions(t, node, "create", "state", "disconnect")
+	svc.ExpiryGuard.BlockDelete = false
+	run(remove)
+	run(remove.Add(time.Minute))
+	assertExpiryActions(t, node, "create", "state", "disconnect", "delete")
+	if _, err := svc.Get(ctx, master.Principal{Kind: "admin"}, vm.ID); !errors.Is(err, master.ErrNotFound) {
+		t.Fatalf("expected deleted VM, got %v", err)
+	}
+}
+
+func TestExpiryFirstSaveExcludesBacklog(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	ctx, svc, node, vm, expiry := expiryFixture(t, now)
+	svc.Now = func() time.Time { return now }
+	settings := master.ExpirySettings{Enabled: true, Action: "shutdown"}
+	if err := svc.SaveExpirySettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	svc.ExpiryGuard.ArmOnSave = true
+	now = expiry.Add(time.Hour)
+	if err := svc.ProcessExpiry(ctx); err != nil {
+		t.Fatal(err)
+	}
+	settings.EffectiveFrom = expiry
+	if err := svc.SaveExpirySettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ProcessExpiry(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertExpiryActions(t, node, "create")
+	next := now.Add(time.Hour)
+	if err := svc.SetInstanceExpiry(ctx, master.Principal{Kind: "admin"}, vm.ID, &next); err != nil {
+		t.Fatal(err)
+	}
+	now = next
+	if err := svc.ProcessExpiry(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertExpiryActions(t, node, "create", "state", "stop")
+}
+
+func TestExpiryDeletionCancelled(t *testing.T) {
+	for _, scenario := range []string{"overdue", "disabled", "renewed", "late renewal", "cleared", "old policy", "node override"} {
+		t.Run(scenario, func(t *testing.T) {
+			now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+			ctx, svc, node, vm, expiry := expiryFixture(t, now)
+			svc.Now = func() time.Time { return now }
+			settings := master.ExpirySettings{Enabled: true, Action: "shutdown", StopAfterDays: 7, DeleteAfterDays: 14, GracePeriodHours: 72}
+			if scenario == "overdue" {
+				now = expiry.Add(time.Hour)
+				forged := expiry.Add(-time.Hour)
+				settings.DeleteFrom = &forged
+			}
+			if scenario == "old policy" {
+				settings.StopAfterDays, settings.DeleteAfterDays = 0, 0
+			}
+			if err := svc.SaveExpirySettings(ctx, settings); err != nil {
+				t.Fatal(err)
+			}
+			now = expiry.AddDate(0, 0, 7)
+			if err := svc.ProcessExpiry(ctx); err != nil {
+				t.Fatal(err)
+			}
+			assertExpiryActions(t, node, "create", "state", "stop")
+			switch scenario {
+			case "disabled", "node override":
+				if scenario == "disabled" {
+					settings.DeleteAfterDays = 0
+				} else {
+					settings.Rules = []master.ExpiryRule{{NodeID: vm.NodeID, Action: "shutdown"}}
+				}
+				if err := svc.SaveExpirySettings(ctx, settings); err != nil {
+					t.Fatal(err)
+				}
+			case "renewed", "late renewal", "cleared":
+				if scenario == "late renewal" {
+					now = now.AddDate(0, 0, 5)
+				}
+				next := expiry.AddDate(0, 0, 30)
+				date := &next
+				if scenario == "cleared" {
+					date = nil
+				}
+				if err := svc.SetInstanceExpiry(ctx, master.Principal{Kind: "admin"}, vm.ID, date); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now = expiry.AddDate(0, 0, 15)
+			if err := svc.ProcessExpiry(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "renewed" || scenario == "cleared" {
+				assertExpiryActions(t, node, "create", "state", "stop", "start")
+			} else {
+				assertExpiryActions(t, node, "create", "state", "stop")
+			}
+		})
 	}
 }
 
