@@ -273,6 +273,7 @@ func (s *Service) checkCreateCapacity(ctx context.Context, p CreateParams) error
 	}
 	var measured struct {
 		Instances, LogicalCPU, Memory, AllocatedCPU, AllocatedMemory uint64
+		FreeMemory, HyperVAvailableMemory                            *uint64
 		Allocations                                                  []struct {
 			HostID, ID  host.ID
 			Memory, CPU uint64
@@ -321,6 +322,15 @@ func (s *Service) checkCreateCapacity(ctx context.Context, p CreateParams) error
 		}
 		if value.request > subtract(limit, value.usage) {
 			return domain.InsufficientCapacity(value.name, value.usage, value.request, limit)
+		}
+	}
+	if p.Start && s.Config.VSOCK == nil {
+		available := measured.FreeMemory
+		if balancer := measured.HyperVAvailableMemory; balancer != nil && (available == nil || *balancer < *available) {
+			available = balancer
+		}
+		if available != nil && p.MemoryBytes > *available {
+			return fmt.Errorf("Hyper-V 启动内存不足：宿主机可用 %d MiB，本次启动需要 %d MiB。请释放宿主机内存或选择其他节点后重试", *available>>20, p.MemoryBytes>>20)
 		}
 	}
 	return nil

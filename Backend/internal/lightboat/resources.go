@@ -23,10 +23,8 @@ func (s *Service) recovery(ctx context.Context, i master.Instance, action string
 		}
 		out := make([]row, 0, len(points))
 		for _, p := range points {
-			state := 0
-			if p.State == "ready" {
-				state = 1
-			}
+			// The billing console uses a lifecycle enum, not a ready boolean.
+			state := recoveryState[p.State]
 			out = append(out, row{"id": number(p.ID), "virtuals_id": s.ids["instance"].public(i.ID), "name": cmp.Or(p.Label, p.Name), "state": state, "created_at": p.CreatedAt.In(zone).Format(time.DateTime), "created_at_unix": p.CreatedAt.Unix()})
 		}
 		return out, nil
@@ -37,6 +35,11 @@ func (s *Service) recovery(ctx context.Context, i master.Instance, action string
 	}
 	return task(s.core.ManageRecoveryPoint(ctx, admin, i.ID, kind, map[string]string{"add": "create", "del": "remove", "restore": "restore"}[op], id))
 }
+
+var recoveryState = map[string]int{
+	"creating": 1, "ready": 2, "failed": 3, "restoring": 4, "deleting": 5,
+}
+
 func (s *Service) network(ctx context.Context, i master.Instance, action string, f url.Values) (any, error) {
 	switch action {
 	case "findport":
@@ -52,21 +55,21 @@ func (s *Service) network(ctx context.Context, i master.Instance, action string,
 	case "add_port_host":
 		return task(s.core.AddInstanceNetworkRule(ctx, admin, i.ID, master.NetworkRule{Kind: "port", Name: f.Get("name"), SourcePort: f.Get("sport"), DestinationPort: f.Get("dport")}))
 	case "security_acl_add":
-		dir := strings.ToLower(f.Get("direction"))
+		dir := strings.ToLower(strings.TrimSpace(f.Get("direction")))
 		switch dir {
 		case "1", "ingress", "inbound":
 			dir = "in"
 		case "2", "egress", "outbound":
 			dir = "out"
 		}
-		method := strings.ToLower(f.Get("method"))
+		method := strings.ToLower(strings.TrimSpace(f.Get("method")))
 		switch method {
-		case "allow":
+		case "allow", "allowed":
 			method = "accept"
-		case "deny", "reject":
+		case "deny", "denied", "reject":
 			method = "drop"
 		}
-		protocol := strings.ToUpper(f.Get("protocol"))
+		protocol := strings.ToUpper(strings.TrimSpace(f.Get("protocol")))
 		if protocol == "ALL" || protocol == "" {
 			protocol = "ANY"
 		}
@@ -104,7 +107,9 @@ func (s *Service) network(ctx context.Context, i master.Instance, action string,
 		if kind == "port" {
 			item["sport"], item["dport"], item["ip"], item["sys"] = v.SourcePort, number(v.DestinationPort), v.DestinationIP, v.LegacySystem
 		} else {
-			item["direction"], item["method"], item["protocol"], item["port"], item["ip"], item["priority"] = v.Direction, v.Method, v.Protocol, v.Port, v.IP, number(v.Priority)
+			item["direction"] = cmp.Or(map[string]string{"in": "In", "out": "Out"}[v.Direction], v.Direction)
+			item["method"] = cmp.Or(map[string]string{"accept": "allowed", "drop": "denied"}[v.Method], v.Method)
+			item["protocol"], item["port"], item["ip"], item["priority"] = v.Protocol, v.Port, v.IP, number(v.Priority)
 		}
 		out = append(out, item)
 	}

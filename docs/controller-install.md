@@ -72,6 +72,16 @@ MSI 注册 `openqz-host-controller` 服务和 Hyper-V 通信服务。初始化�
 
 执行 `chmod 600 /var/lib/openqz-pve/pve.json` 和 `systemctl restart openqz-pve`，检查节点在线，并在宿主机控制台设置网络、存储及镜像。
 
+<a id="pve-firewall"></a>
+
+## PVE 虚拟机防火墙
+
+默认使用 PVE 原生规则。需要先在数据中心、目标 VM 和对应网卡上启用防火墙。检查已有规则、IP 过滤和默认策略，再决定是否启用；控制器不会代开集群开关。管理面板只管理自身创建的条目，已有管理员规则优先。
+
+如果节点使用 Linux 网桥且不启用集群防火墙，可在 `pve.json` 顶层添加 `"bridgeFirewall": true`，确认 `/usr/sbin/nft` 和内核的 nftables bridge 支持可用，再重启被控。此模式按虚拟机 UUID 建立单独的 `bridge oqz_…` 表，入站、出站只匹配该 VM 绑定的 tap 网卡。默认放行未匹配的流量，优先级数字越小越先匹配。它不修改宿主机防火墙，也不会覆盖其他防火墙的拒绝策略。
+
+规则由被控从本机数据库恢复。切换模式前，在原模式删除面板下发的规则并备份，切换后重新添加。重启被控后可用 `nft list tables` 检查，再从独立来源测试目标端口。若有其他服务重载整个 nftables 规则集，需要重启被控恢复规则。此模式不适用于绕过 Linux 网桥的直通网卡。
+
 ## 日常维护
 
 PVE 使用 `systemctl status openqz-pve` 和 `journalctl -u openqz-pve -n 50`。Windows 使用 `Get-Service openqz-host-controller`，在事件查看器「Windows 日志 → 应用程序」查看 `openqz-host-controller`。若服务已启动但主控显示离线，检查主控证书、反向代理 WebSocket 和主控绑定状态。

@@ -47,7 +47,16 @@ OPENQZ_LIGHTBOAT_API_KEY=替换为刚生成的随机密钥
 
 开通按端口配额和节点 NAT 配置选择网络；新被控仅有一种网络时使用该网络。系统盘优先选名为「系统盘」的可用池，排除专供数据盘、备份和快照的池。开通接口返回编号后，小黑轮询主机状态；慢速电源操作先返回已保存的任务编号，结果见主控「任务中心」。日期时间按北京时间解析。
 
-## 4. 验证
+小黑后端调用插件还可能有独立的超时（本次验证版本为 12 秒），插件的 `timeout_sec` 只影响插件到主控的请求。新被控删机如果已确认接单但尚未结束，主控返回原任务编号和 `pending`，表示已受理。主控会继续核对这一次的回执，确认成功后才释放地址和端口。遇到 `unknown` 或连接超时时，先查任务中心，切勿重复删机或直接判定已删除。
+
+## 4. 升级和排错
+
+- **续费、升配已执行，却显示 `operation failed (ok)`**：先核对任务中心与到期时间，不要重复扣款或重试。财务后端与 `automation/lightboat` 插件必须使用同一版 RPC 协议。只更新财务主程序并不会替换旧插件。使用与财务后端相同提交的源码，在小黑 `backend` 下执行 `go build -trimpath -o plugin ./plugin-demo/pluginv1/automation_lightboat`（目标系统与架构须一致）。备份插件，替换对应平台的 `plugins/automation/lightboat/bin/<系统>_<架构>/plugin` 并重新加载。确认实际运行的插件与新文件的校验值一致。写操作应返回 `OperationResult.ok=true`。
+- **重启后所有主机都无法刷新**：检查财务服务进程的代理环境、域名解析及 HTTPS 连通性。调度器显示执行完毕不代表每台主机都已同步。若仅单台报找不到记录，逐个核对插件实例、上游编号和归属，不要按相似名称自动重绑。
+- **带宽**：新被控按主网卡出站 Mbps 下发并回读；单改带宽无需关机，`0` 取消上限。更改 CPU、内存或磁盘仍须先关机。Hyper-V 开通还受实际可启动内存约束，额度剩余并不等于主机可启动内存。
+- **防火墙**：财务端方向为 `In/Out`，动作为 `allowed/denied`。PVE 需要配置[相应的防火墙模式](controller-install.md#pve-firewall)。快照、备份在财务接口使用状态枚举：1 创建中、2 可用、3 失败、4 恢复中、5 删除中。
+
+## 5. 验证
 
 可以先用只读请求检查线路，密钥通过当前 shell 环境传入：
 
@@ -57,4 +66,4 @@ curl -fsS -H "apikey: $OPENQZ_LIGHTBOAT_API_KEY" https://panel.example.com/index
 
 `code: 1` 表示正常，`findport` 按原插件约定成功码为 `0`。响应 `msg` 提供错误原因。主控「操作日志」中可查 `lightboat`。面板、旧 KVM 和新被控跳转票据一次有效，60 秒过期；旧 Hyper‑V 使用节点提供的控制台链接。VNC 凭据由现有控制台管理，开通字段 `vnc_pwd` 仅作协议兼容。
 
-开发联调：在 `Backend` 目录设置 `XIAOHEI_BACKEND` 为小黑源码的 `backend` 绝对路径，执行 `go test ./internal/httpapi ./internal/store -run Lightboat -count=1 -v`。测试通过 Go overlay 编译原插件 HTTP 客户端，使用临时数据库、回环端口和模拟宿主机，覆盖 34 个请求路径。
+开发联调：在 `Backend` 目录设置 `XIAOHEI_BACKEND` 为小黑源码的 `backend` 绝对路径，执行 `go test ./internal/httpapi ./internal/store -run Lightboat -count=1 -v`。测试通过 Go overlay 编译插件的 RPC 实现和 HTTP 客户端，使用临时数据库、回环端口和模拟宿主机，覆盖 34 个请求路径，并检查写操作的成功回执。未指定源码目录时将跳过跨仓库测试。

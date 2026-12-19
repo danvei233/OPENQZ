@@ -230,12 +230,28 @@ func (c *Client) createManaged(ctx context.Context, node master.Node, i master.I
 		p["networkId"], p["attachmentId"] = managedOption(i, "managed_network_id"), nic
 		p["initialNetwork"] = map[string]any{"cidr": fmt.Sprintf("%s/%d", ip, ones), "gateway": gw, "dns": dns}
 	}
+	var bps uint64
+	bandwidth, configured := master.InstanceConfiguration(i.Network)["bandwidth"]
+	if configured {
+		bps, err = bandwidthBits(bandwidth)
+		if err != nil {
+			return master.NodeResult{}, err
+		}
+		if bps > 0 && managedNIC(i) == 0 {
+			return master.NodeResult{}, failure("未指定主网卡，无法设置出站带宽")
+		}
+	}
 	var vm observation
 	if err := c.call(ctx, hostID, instanceID, "instance.create", op.TaskID, p, &vm); err != nil {
 		return master.NodeResult{}, err
 	}
 	if vm.Name != i.Name || vm.GUID == "" || powerState(vm.State) != "running" {
 		return master.NodeResult{}, failure("开通结果与实例标识或电源状态不一致")
+	}
+	if nic := managedNIC(i); configured && nic > 0 && !vm.hasBandwidth(nic, bps) {
+		if err := c.setBandwidth(ctx, hostID, instanceID, nic, op.TaskID, bps); err != nil {
+			return master.NodeResult{}, provisionStageError("network.enabled", err, true)
+		}
 	}
 	return master.NodeResult{State: "running"}, nil
 }

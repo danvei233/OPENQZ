@@ -34,6 +34,7 @@ type nodeError struct {
 	cause    error
 	rejected bool
 	started  bool
+	waiting  bool
 }
 
 func (e nodeError) Error() string {
@@ -115,16 +116,24 @@ func (c *Client) call(ctx context.Context, hostID, instanceID int64, action, req
 		}
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
+		waiting := func() error {
+			return nodeError{cause: domain.HostTaskWaiting(task.ID, task.State), started: task.State == "running",
+				waiting: task.ID > 0 && task.HostID == hostID && task.InstanceID == instanceID && task.Action == action}
+		}
 		for task.State == "queued" || task.State == "running" {
 			select {
 			case <-ctx.Done():
-				return nodeError{cause: domain.HostTaskWaiting(task.ID, task.State), started: task.State == "running"}
+				return waiting()
 			case <-ticker.C:
 			}
-			task, err = c.Hub.Task(ctx, hostID, task.ID)
+			next, err := c.Hub.Task(ctx, hostID, task.ID)
 			if err != nil {
+				if ctx.Err() != nil {
+					return waiting()
+				}
 				return nodeError{message: err.Error()}
 			}
+			task = next
 		}
 		if task.State != "succeeded" {
 			if action == "nat.create" {
@@ -175,9 +184,10 @@ type observation struct {
 	Memory   float64 `json:"memory"`
 	Assigned float64 `json:"assigned"`
 	NICs     []struct {
-		ID   int64  `json:"id"`
-		MAC  string `json:"mac"`
-		Role string `json:"role"`
+		ID     int64   `json:"id"`
+		MAC    string  `json:"mac"`
+		Role   string  `json:"role"`
+		Egress *uint64 `json:"egress"`
 	} `json:"nics"`
 	Disks []observedDisk `json:"disks"`
 }
@@ -316,6 +326,11 @@ func (c *Client) Execute(ctx context.Context, node master.Node, instance master.
 		target = &observed
 	}
 	if err := c.call(ctx, hostID, instanceID, action, op.TaskID, params, target); err != nil {
+		// Only acknowledged deletes have a persisted key that the delete
+		// reconciler can follow. A failed submit remains indeterminate.
+		if e, ok := err.(nodeError); ok && e.waiting && action == "instance.delete" && op.TaskID != "" {
+			return master.NodeResult{Pending: true}, nil
+		}
 		return master.NodeResult{}, err
 	}
 	if action == "power" || action == "update" {

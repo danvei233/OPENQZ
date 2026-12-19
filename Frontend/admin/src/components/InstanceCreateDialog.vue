@@ -170,7 +170,7 @@ const productMatches = computed(() => Boolean(product.value
 const overview = computed(() => [
   ['线路与节点', [line.value?.name, selectedHost.value?.name || node.value?.name].filter(Boolean).join(' · ') || '—'],
   ['规格模板', productMatches.value ? product.value.name : '自定义配置'],
-  ['资源配置', `${form.value.cpu ?? '—'} 核 · ${form.value.memoryGB ?? '—'} GB · ${form.value.diskGB ?? '—'} GB · ${form.value.configuration.bandwidth ?? '—'} Mbps`],
+  ['资源配置', `${form.value.cpu ?? '—'} 核 · ${form.value.memoryGB ?? '—'} GB · ${form.value.diskGB ?? '—'} GB · ${form.value.configuration.bandwidth === 0 ? '不限速' : `${form.value.configuration.bandwidth ?? '—'} Mbps`}`],
   ['操作系统', image.value?.name || '待选择'],
   ['到期时间', showCustomDate.value ? form.value.expiresAt || '待填写' : effectiveDuration.value?.label ?? form.value.expiresAt],
 ])
@@ -836,7 +836,7 @@ async function save() {
                     <ProvisioningResourceInput v-model="form.cpu" label="CPU（核）" :icon="Cpu" :min="1" :slider-max="32" :max="256" :disabled="saving" />
                     <ProvisioningResourceInput v-model="form.memoryGB" label="内存（GB）" :icon="MemoryStick" :min="0.125" :slider-max="32" :max="2048" :step="0.125" :disabled="saving" />
                     <ProvisioningResourceInput v-model="form.diskGB" label="数据盘（GB）" :icon="HardDrive" :min="0" :slider-max="200" :max="131072" :disabled="saving" />
-                    <ProvisioningResourceInput v-model="form.configuration.bandwidth" label="带宽（Mbps）" :icon="Network" :min="0" :slider-max="32" :max="10000000" :disabled="saving" />
+                    <ProvisioningResourceInput v-model="form.configuration.bandwidth" label="出站带宽（Mbps，0 不限）" :icon="Network" :min="0" :slider-max="32" :max="10000000" :disabled="saving" />
                   </div>
                   <div class="expiry-row">
                     <label for="provision-expiry" class="expiry-label"><CalendarDays /> 到期时间</label>

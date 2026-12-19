@@ -139,6 +139,12 @@ func (p *Provider) provision(ctx context.Context, op string, payload any) (json.
 			if e = p.checkOwned(ctx, r); e != nil {
 				return nil, e
 			}
+			if p.cfg.BridgeFirewall && !q.KeepReservation {
+				fw := vmFirewall{p: p, m: r.Machine}
+				if e = fw.applyBridge(ctx, nil); e != nil {
+					return nil, e
+				}
+			}
 			if e = p.qm(ctx, r.Machine, "删除虚拟机", "destroy"); e != nil {
 				return nil, e
 			}

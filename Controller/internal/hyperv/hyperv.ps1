@@ -3,13 +3,25 @@ $ErrorActionPreference='Stop'; $WarningPreference='SilentlyContinue'; $ProgressP
 try {
  $req=[Console]::In.ReadToEnd() | ConvertFrom-Json; $p=$req.params
  Import-Module Hyper-V -ErrorAction Stop
+ function NICBandwidth($adapter) {
+   if($null -ne $adapter.BandwidthSetting.MaximumBandwidth){return $adapter.BandwidthSetting.MaximumBandwidth}
+   $adapter.MaximumBandwidth
+ }
+ function HyperVAvailableMemory {
+   # The Hyper-V balancer reports MiB available for VM startup, excluding host reserves.
+   try {
+     $rows=@(Get-CimInstance -ClassName Win32_PerfFormattedData_BalancerStats_HyperVDynamicMemoryBalancer -ErrorAction Stop)
+     if($rows.Count -gt 1){$rows=@($rows|Where-Object Name -eq 'System Balancer')}
+     if($rows.Count -eq 1 -and $null -ne $rows[0].AvailableMemory){return [uint64]$rows[0].AvailableMemory*1MB}
+   } catch {return $null}
+ }
  function VMInfo($vm) {
    $disk=@($vm | Get-VMHardDiskDrive | ForEach-Object {
      $size=$null; $used=$null; $parent=$null
      if ($_.Path) { $vhd=Get-VHD -Path $_.Path -ErrorAction Stop; $size=$vhd.Size; $used=$vhd.FileSize; $parent=$vhd.ParentPath }
      [pscustomobject]@{controller=([string]$_.ControllerType).ToUpperInvariant();number=$_.ControllerNumber;location=$_.ControllerLocation;path=$_.Path;size=$size;fileSize=$used;parent=$parent;maximumIops=$_.MaximumIOPS;minimumIops=$_.MinimumIOPS}
    })
-   [pscustomobject]@{guid=[string]$vm.Id; name=$vm.Name; generation=$vm.Generation; state=[string]$vm.State; cpu=$vm.ProcessorCount; cpuUsage=$vm.CPUUsage; memory=$vm.MemoryStartup; assigned=$vm.MemoryAssigned; dynamicMemory=$vm.DynamicMemoryEnabled; uptime=$vm.Uptime.TotalSeconds; disks=$disk; nics=@($vm | Get-VMNetworkAdapter | ForEach-Object {[pscustomobject]@{mac=$_.MacAddress;switch=$_.SwitchName;egress=$_.MaximumBandwidth;static=[bool](-not $_.DynamicMacAddressEnabled);addresses=@($_.IPAddresses)}}); dvds=@($vm|Get-VMDvdDrive|ForEach-Object{[pscustomobject]@{controller=([string]$_.ControllerType).ToUpperInvariant();number=$_.ControllerNumber;location=$_.ControllerLocation;path=$_.Path}}); boot=@(if($vm.Generation -eq 1){($vm|Get-VMBios).StartupOrder|ForEach-Object{[string]$_}}else{($vm|Get-VMFirmware).BootOrder|ForEach-Object{[string]$_.BootType}})}
+   [pscustomobject]@{guid=[string]$vm.Id; name=$vm.Name; generation=$vm.Generation; state=[string]$vm.State; cpu=$vm.ProcessorCount; cpuUsage=$vm.CPUUsage; memory=$vm.MemoryStartup; assigned=$vm.MemoryAssigned; dynamicMemory=$vm.DynamicMemoryEnabled; uptime=$vm.Uptime.TotalSeconds; disks=$disk; nics=@($vm | Get-VMNetworkAdapter | ForEach-Object {[pscustomobject]@{mac=$_.MacAddress;switch=$_.SwitchName;egress=(NICBandwidth $_);static=[bool](-not $_.DynamicMacAddressEnabled);addresses=@($_.IPAddresses)}}); dvds=@($vm|Get-VMDvdDrive|ForEach-Object{[pscustomobject]@{controller=([string]$_.ControllerType).ToUpperInvariant();number=$_.ControllerNumber;location=$_.ControllerLocation;path=$_.Path}}); boot=@(if($vm.Generation -eq 1){($vm|Get-VMBios).StartupOrder|ForEach-Object{[string]$_}}else{($vm|Get-VMFirmware).BootOrder|ForEach-Object{[string]$_.BootType}})}
  }
  function MatchDisk($vm,$slot){
    $m=@($vm|Get-VMHardDiskDrive|Where-Object{[string]$_.ControllerType -eq $slot.controller -and $_.ControllerNumber -eq $slot.number -and $_.ControllerLocation -eq $slot.location}); if($m.Count -ne 1){throw 'The configured Hyper-V disk slot is missing or ambiguous'}; $m[0]
@@ -50,16 +62,18 @@ try {
    if(-not [string]::Equals($expected,[IO.Path]::GetFullPath([string]$p.directory),[StringComparison]::OrdinalIgnoreCase)){throw 'Owned storage directory does not match resource record'}
    NoLinks $location
    $marker=Join-Path $expected '.openqz-owner.json'
+   $created=$false
    if(-not(Test-Path -LiteralPath $expected)){
      if(-not $create){return $null}
      New-Item -ItemType Directory -Path $expected -ErrorAction Stop|Out-Null
+     $created=$true
      $identity=[pscustomobject]@{hostId=$p.hostId;instanceId=$p.instanceId;vmId=''}
      [IO.File]::WriteAllText($marker,($identity|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
    }
    NoLinks $expected
    $owner=Get-Content -LiteralPath $marker -Raw|ConvertFrom-Json
    if($owner.hostId -ne $p.hostId -or $owner.instanceId -ne $p.instanceId){throw 'Storage ownership marker differs from resource record'}
-   [pscustomobject]@{directory=$expected;marker=$marker;owner=$owner}
+   [pscustomobject]@{directory=$expected;marker=$marker;owner=$owner;created=$created}
  }
  function OwnedVM($root,$requested) {
    if(-not $root){
@@ -75,6 +89,24 @@ try {
    if($found.Count -eq 0){return $null}
    if(-not(Inside $root.directory $found[0].ConfigurationLocation)){throw 'VM configuration is outside its recorded resource directory'}
    $found[0]
+ }
+ function CheckOwnedStorage($root,$machine) {
+   $children=@(Get-ChildItem -LiteralPath $root.directory -Recurse -Force)
+   if(@($children|Where-Object{($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0}).Count){throw 'Reparse point inside recorded resource directory'}
+   if($machine){
+     foreach($disk in @($machine|Get-VMHardDiskDrive)){if(-not(Inside $root.directory $disk.Path)){throw "Attached disk is outside the owned resource directory: $($disk.Path)"}}
+   }
+ }
+ function UndoNewVM($p,$id) {
+   $root=ResourceRoot $p $false
+   if(-not $root -or -not $id -or $root.owner.vmId -ne [string]$id){throw 'Cannot verify new VM ownership for cleanup'}
+   $machine=OwnedVM $root $id
+   if(-not $machine){throw 'Cannot verify new VM for cleanup'}
+   NeedOff $machine
+   CheckOwnedStorage $root $machine
+   $machine|Remove-VM -Force|Out-Null
+   if(Get-VM -Id $id -ErrorAction SilentlyContinue){throw 'New VM is still registered'}
+   Remove-Item -LiteralPath $root.directory -Recurse -Force
  }
  if($req.op -notin @('host','list','states','network.switches','network.host','storage.inventory','storage.discover','storage.inspect','host.process.list','host.process.stop','host.task.data','host.shell','instance.create','instance.delete','instance.delete.check')) { $vm=Get-VM -Id ([guid]$p.vmId);if ($vm.Id -ne [guid]$p.vmId){throw 'VM identity mismatch'} }
  $result=switch($req.op){
@@ -203,25 +235,42 @@ try {
   }
   'instance.create' {
    $c=$p.config
-   if($p.image){
-     $source=Get-VHD -Path $p.image
-     if($source.ParentPath){throw 'Installation image must be a standalone virtual disk'}
-     if([uint64]$source.Size -gt [uint64]$c.systemBytes){throw 'Requested system disk is smaller than the installation image'}
-   }
-   if($p.binding.nics.Count -gt 0){Get-VMSwitch -Name $p.binding.nics[0].switch -ErrorAction Stop|Out-Null}
-   $root=ResourceRoot $p $true
+   $root=ResourceRoot $p $false
    $machine=OwnedVM $root ''
-   if(-not $machine){
-     $machine=New-VM -Name ("OpenQZ-"+$p.hostId+"-"+$p.instanceId) -Path $root.directory -Generation $c.generation -MemoryStartupBytes ([uint64]$c.memoryBytes) -NoVHD
-     $root.owner.vmId=[string]$machine.Id
-     $temp=$root.marker+'.tmp'
-     [IO.File]::WriteAllText($temp,($root.owner|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-     Move-Item -LiteralPath $temp -Destination $root.marker -Force
-   }
    if($root.owner.completed -and $machine.State -eq 'Running' -and $c.start){
      if($machine.ProcessorCount -ne $c.cpu -or $machine.MemoryStartup -ne $c.memoryBytes){throw 'Completed creation resource readback differs'}
      VMInfo $machine
      break
+   }
+   if($c.start){
+     $available=[uint64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory*1024
+     $balancer=HyperVAvailableMemory
+     if($null -ne $balancer -and $balancer -lt $available){$available=$balancer}
+     if([uint64]$c.memoryBytes -gt $available){throw "Insufficient Hyper-V startup memory: $([Math]::Floor($available/1MB)) MiB available, $($c.memoryBytes/1MB) MiB required"}
+   }
+   if($p.image){
+     $source=Get-VHD -Path $p.image
+     if($source.ParentPath){throw 'Installation image must be a standalone virtual disk'}
+     if($source.Attached){throw 'Installation image is attached; use an offline standalone virtual disk'}
+     if([uint64]$source.Size -gt [uint64]$c.systemBytes){throw 'Requested system disk is smaller than the installation image'}
+   }
+   if($p.binding.nics.Count -gt 0){Get-VMSwitch -Name $p.binding.nics[0].switch -ErrorAction Stop|Out-Null}
+   $newVM=$false
+   $imageRead=$null
+   try {
+   if($p.image -and [IO.Path]::GetExtension($p.image) -ieq '.vhdx'){
+     # Allow parallel readers, but never copy an image being written to.
+     try {$imageRead=[IO.File]::Open($p.image,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)}
+     catch [IO.IOException] {throw "Installation image is locked or unreadable: $($_.Exception.Message)"}
+   }
+   if(-not $root){$root=ResourceRoot $p $true; $machine=OwnedVM $root ''}
+   if(-not $machine){
+     $machine=New-VM -Name ("OpenQZ-"+$p.hostId+"-"+$p.instanceId) -Path $root.directory -Generation $c.generation -MemoryStartupBytes ([uint64]$c.memoryBytes) -NoVHD
+     $newVM=$true
+     $root.owner.vmId=[string]$machine.Id
+     $temp=$root.marker+'.tmp'
+     [IO.File]::WriteAllText($temp,($root.owner|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+     Move-Item -LiteralPath $temp -Destination $root.marker -Force
    }
    if($machine.State -ne 'Off'){throw "Provisioning requires the recorded VM to be off; state: $($machine.State)"}
    $machine|Set-VM -Notes ("OpenQZ/"+$p.hostId+"/"+$p.instanceId) -AutomaticCheckpointsEnabled $false|Out-Null
@@ -293,18 +342,22 @@ try {
    $actual=Get-VM -Id $machine.Id
    if($actual.ProcessorCount -ne $c.cpu -or $actual.MemoryStartup -ne $c.memoryBytes -or ($c.start -and $actual.State -ne 'Running')){throw 'Created VM configuration readback differs'}
    VMInfo $actual
+   } catch {
+     $failure=$_
+     if($newVM -and $root.created){
+       try {UndoNewVM $p $machine.Id}
+       catch {throw "$($failure.Exception.Message); cleanup failed: $($_.Exception.Message)"}
+     }
+     throw
+   } finally {
+     if($null -ne $imageRead){$imageRead.Dispose()}
+   }
   }
   {$_ -in @('instance.delete.check','instance.delete')} {
    $root=ResourceRoot $p $false
    $machine=OwnedVM $root $p.vmId
    if($machine -and $machine.State -ne 'Off' -and -not $p.force){throw "VM must be off before deletion; state: $($machine.State)"}
-   if($root -and $p.deleteStorage){
-     $children=@(Get-ChildItem -LiteralPath $root.directory -Recurse -Force)
-     if(@($children|Where-Object{($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0}).Count){throw 'Reparse point inside recorded resource directory'}
-     if($machine){
-       foreach($disk in @($machine|Get-VMHardDiskDrive)){if(-not(Inside $root.directory $disk.Path)){throw "Attached disk is outside the owned resource directory: $($disk.Path)"}}
-     }
-   }
+   if($root -and $p.deleteStorage){CheckOwnedStorage $root $machine}
    if($req.op -eq 'instance.delete'){
      if($machine){
        if($machine.State -ne 'Off'){$machine|Stop-VM -TurnOff -Confirm:$false|Out-Null}
@@ -339,7 +392,7 @@ try {
      dns=@($_.DNSServer.ServerAddresses)
     }
    })
-   [pscustomobject]@{name=$env:COMPUTERNAME;os=$os.Caption;version=$os.Version;logicalCPU=$sys.NumberOfLogicalProcessors;memory=[uint64]$sys.TotalPhysicalMemory;freeMemory=([uint64]$os.FreePhysicalMemory*1024);uptime=((Get-Date)-$os.LastBootUpTime).TotalSeconds;cpuUse=(Get-CimInstance Win32_Processor|Measure-Object LoadPercentage -Average).Average;running=@($v|Where-Object State -eq 'Running').Count;instances=$v.Count;allocatedCPU=($v|Measure-Object ProcessorCount -Sum).Sum;allocatedMemory=($v|Measure-Object MemoryStartup -Sum).Sum;volumes=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3'|Select-Object DeviceID,Size,FreeSpace);defaultDiskPath=$h.VirtualHardDiskPath;network=$network;allocations=$allocations;assignedMemory=($v|Measure-Object MemoryAssigned -Sum).Sum;offMemory=($v|Where-Object State -eq 'Off'|Measure-Object MemoryStartup -Sum).Sum}
+   [pscustomobject]@{name=$env:COMPUTERNAME;os=$os.Caption;version=$os.Version;logicalCPU=$sys.NumberOfLogicalProcessors;memory=[uint64]$sys.TotalPhysicalMemory;freeMemory=([uint64]$os.FreePhysicalMemory*1024);hypervAvailableMemory=(HyperVAvailableMemory);uptime=((Get-Date)-$os.LastBootUpTime).TotalSeconds;cpuUse=(Get-CimInstance Win32_Processor|Measure-Object LoadPercentage -Average).Average;running=@($v|Where-Object State -eq 'Running').Count;instances=$v.Count;allocatedCPU=($v|Measure-Object ProcessorCount -Sum).Sum;allocatedMemory=($v|Measure-Object MemoryStartup -Sum).Sum;volumes=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3'|Select-Object DeviceID,Size,FreeSpace);defaultDiskPath=$h.VirtualHardDiskPath;network=$network;allocations=$allocations;assignedMemory=($v|Measure-Object MemoryAssigned -Sum).Sum;offMemory=($v|Where-Object State -eq 'Off'|Measure-Object MemoryStartup -Sum).Sum}
   }
   'storage.inventory' {
    $allowed=@{};foreach($id in $p.vmIds){$allowed[[guid]$id]=$true}
@@ -452,11 +505,14 @@ try {
   }
   'nic' {
    $n=MatchNIC $vm $p.mac
+   $expectedSwitch=$n.SwitchName
+   if($null -ne $p.enabled){$expectedSwitch=if($p.enabled){$p.switch}else{''}}
    if($p.enabled -and $n.SwitchName -ne $p.switch){$sw=Get-VMSwitch -Name $p.switch;if(-not $sw -or $sw.Name -ne $p.switch){throw 'Configured virtual switch is missing'}; $n|Connect-VMNetworkAdapter -SwitchName $sw.Name|Out-Null}
-   if(-not $p.enabled -and $n.SwitchName){$n|Disconnect-VMNetworkAdapter|Out-Null}
+   if($null -ne $p.enabled -and -not $p.enabled -and $n.SwitchName){$n|Disconnect-VMNetworkAdapter|Out-Null}
    if ($null -ne $p.egress){$n|Set-VMNetworkAdapter -MaximumBandwidth $p.egress|Out-Null}
    $actual=MatchNIC (Get-VM -Id $vm.Id) $p.mac
-   if(($p.enabled -and $actual.SwitchName -ne $p.switch)-or(-not $p.enabled -and $actual.SwitchName)-or($null -ne $p.egress -and $actual.MaximumBandwidth -ne $p.egress)){throw 'NIC readback differs'}; VMInfo (Get-VM -Id $vm.Id)
+   if([string]$actual.SwitchName -ne [string]$expectedSwitch -or ($null -ne $p.egress -and (NICBandwidth $actual) -ne $p.egress)){throw 'NIC readback differs'}
+   VMInfo (Get-VM -Id $vm.Id)
   }
   'disk.edit' {
    $d=MatchDisk $vm $p.slot; if(-not $d.Path){throw 'The configured disk has no VHD path'}

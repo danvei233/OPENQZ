@@ -358,8 +358,15 @@ async function saveConfig() {
       firewallEnabled: configDraft.firewallEnabled,
       configuration: Object.fromEntries(Object.entries(configDraft.configuration).filter(([key, value]) => value !== instance.value.configuration?.[key])),
     })
+    if (task.state === 'failed')
+      throw new Error(task.message || '节点处理配置失败，请检查参数。')
     configOpen.value = false
-    notice.value = `已提交配置修改任务 ${task.id}，节点完成后更新规格。`
+    if (task.state === 'unknown')
+      notice.value = task.message || `配置修改任务 ${task.id} 未收到节点确认，请在任务中心核对结果。`
+    else if (task.state === 'succeeded')
+      notice.value = '云主机配置已更新。'
+    else
+      notice.value = `已提交配置修改任务 ${task.id}，节点完成后更新规格。`
     await refresh()
   }
   catch (failure) {

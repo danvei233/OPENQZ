@@ -26,6 +26,13 @@ type firewallInput struct {
 	Direction, Method, Protocol, Port, IP string
 }
 
+// FirewallReceipts are the committed rules for one VM of this controller.
+func (l *Ledger) FirewallReceipts(ctx context.Context, vm string) ([]string, error) {
+	var receipts []string
+	q := l.db.WithContext(ctx).Model(&firewallRow{}).Where("host_id = ? AND vm_id = ?", l.hostID, vm).Order("id").Pluck("entries", &receipts)
+	return receipts, q.Error
+}
+
 func (p firewallInput) acl() (map[string]any, error) {
 	direction := map[string]string{"in": "Inbound", "out": "Outbound"}[p.Direction]
 	action := map[string]string{"accept": "Allow", "drop": "Deny"}[p.Method]

@@ -118,14 +118,14 @@ func (s *Service) guestAction(ctx context.Context, b Binding, r Request) (any, e
 		if e != nil {
 			return nil, e
 		}
-		if p.Enabled == nil {
-			return nil, errors.New("enabled is required")
+		if p.Enabled == nil && p.EgressBitsSec == nil {
+			return nil, errors.New("enabled or egressBitsSec is required")
 		}
 		n, e := b.nic(p.AttachmentID)
 		if e != nil {
 			return nil, e
 		}
-		if *p.Enabled && n.Switch == "" {
+		if p.Enabled != nil && *p.Enabled && n.Switch == "" {
 			return nil, errors.New("attachment has no configured virtual switch")
 		}
 		return s.Platform.Execute(ctx, "nic", map[string]any{"vmId": b.VMID, "mac": n.MAC, "switch": n.Switch, "enabled": p.Enabled, "egress": p.EgressBitsSec})

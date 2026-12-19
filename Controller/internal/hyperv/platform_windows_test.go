@@ -1,0 +1,162 @@
+package hyperv
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// Run the embedded provider with only local stand-ins for the host cmdlets.
+func runProvider(t *testing.T, stubs, op string, params any) ([]byte, error) {
+	t.Helper()
+	const bootstrap = `[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))))`
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(bootstrap))
+	provider := `Import-Module Microsoft.PowerShell.Management,Microsoft.PowerShell.Utility
+$PSModuleAutoLoadingPreference='None'
+function Import-Module {}
+` + stubs + "\n" + script
+	var stdin bytes.Buffer
+	stdin.WriteString(base64.StdEncoding.EncodeToString([]byte(provider)) + "\n")
+	stdin.Write(marshal(map[string]any{"op": op, "params": params}))
+	cmd.Stdin = &stdin
+	return cmd.CombinedOutput()
+}
+
+const mockHost = `
+function Get-VMHost {}
+function Get-VM {}
+function Get-NetIPConfiguration {}
+function Get-CimInstance($ClassName) {
+  switch ($ClassName) {
+    'Win32_OperatingSystem' {[pscustomobject]@{FreePhysicalMemory=13128KB;LastBootUpTime=Get-Date}}
+    'Win32_ComputerSystem' {[pscustomobject]@{TotalPhysicalMemory=64GB;NumberOfLogicalProcessors=16}}
+    'Win32_PerfFormattedData_BalancerStats_HyperVDynamicMemoryBalancer' {
+      if($noCounter){throw 'counter not installed'}
+      [pscustomobject]@{Name='System Balancer';AvailableMemory=5690}
+    }
+  }
+}
+`
+
+func TestHostReportsHyperVStartupMemoryInBytes(t *testing.T) {
+	for _, noCounter := range []bool{false, true} {
+		stubs := mockHost
+		if noCounter {
+			stubs += "$noCounter=$true\n"
+		}
+		out, err := runProvider(t, stubs, "host", nil)
+		if err != nil {
+			t.Fatalf("host: %v: %s", err, out)
+		}
+		var host struct{ FreeMemory, HyperVAvailableMemory uint64 }
+		if err := json.Unmarshal(out, &host); err != nil || host.FreeMemory != 13128<<20 ||
+			(!noCounter && host.HyperVAvailableMemory != 5690<<20) {
+			t.Fatalf("host memory: %s (%v)", out, err)
+		}
+	}
+}
+
+const mockCreate = mockHost + `
+function New-VM($Name,$Path,$Generation,$MemoryStartupBytes) {
+  $script:created=[pscustomobject]@{Name=$Name;Id='8fe0c9d0-f5ce-4116-9b0e-bc6c018e30d4';State='Off';ConfigurationLocation=(Join-Path $Path 'Virtual Machines');MemoryStartup=$MemoryStartupBytes}
+  [IO.File]::WriteAllText((Join-Path $p.location 'registered'),$created.Id)
+  $created
+}
+function Get-VM($Id){if($created){$created}}
+function Set-VM {}
+function Set-VMProcessor {}
+function Set-VMMemory {}
+function Get-VMHardDiskDrive {}
+function Get-VMNetworkAdapter {}
+function Remove-VMNetworkAdapter {}
+function Get-VMDvdDrive {[pscustomobject]@{Name='dvd'}}
+function Rename-VM {}
+function Start-VM {throw 'Start-VM failed: insufficient memory'}
+function Remove-VM {
+  if($input.Id -ne $created.Id){throw 'wrong VM'}
+  Remove-Item -LiteralPath (Join-Path $p.location 'registered')
+  $script:created=$null
+}
+function Get-VHD { [pscustomobject]@{Size=32MB;Attached=$sourceAttached} }
+function Add-VMHardDiskDrive {}
+`
+
+func TestNativeCreateFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, setup, reason string
+		memoryMiB           int
+		lockImage, keepVM   bool
+	}{
+		{"preflight", "function New-VM {throw 'too late'}", "5690", 8192, false, false},
+		{"late startup failure", "", "Start-VM failed", 1024, false, false},
+		{"attached template", "$sourceAttached=$true", "attached", 1024, false, false},
+		{"locked template", "function New-VM {throw 'too late'}", "locked", 1024, true, false},
+		{"running VM", "function Start-VM {$created.State='Running'; throw 'startup timeout'}", "cleanup failed", 1024, false, true},
+		{"changed owner", "function Start-VM {Remove-Item -LiteralPath $root.marker; throw 'startup timeout'}", "cleanup failed", 1024, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			directory := filepath.Join(root, "openqz-3-201")
+			image := filepath.Join(root, "source.vhdx")
+			if err := os.WriteFile(image, []byte("template"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.lockImage {
+				file, err := os.OpenFile(image, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer file.Close()
+			}
+			params := map[string]any{
+				"hostId": 3, "instanceId": 201, "directory": directory, "location": root, "image": image,
+				"binding": Binding{Disks: []DiskBinding{{Role: "system"}}},
+				"config":  CreateParams{Name: "new-vm", Start: true, Generation: 1, CPU: 1, MemoryBytes: uint64(tc.memoryMiB) << 20, SystemBytes: 32 << 20},
+			}
+			out, err := runProvider(t, mockCreate+tc.setup, "instance.create", params)
+			if err == nil || !bytes.Contains(out, []byte(tc.reason)) {
+				t.Fatalf("unexpected create result: %s (%v)", out, err)
+			}
+			for _, path := range []string{directory, filepath.Join(root, "registered")} {
+				if _, err := os.Stat(path); (tc.keepVM && err != nil) || (!tc.keepVM && !os.IsNotExist(err)) {
+					t.Fatalf("native resource %q: wanted present=%t: %v: %s", path, tc.keepVM, err, out)
+				}
+			}
+			if data, err := os.ReadFile(image); err != nil || string(data) != "template" {
+				t.Fatalf("changed source: %q (%v)", data, err)
+			}
+		})
+	}
+}
+
+func TestNICBandwidthPreservesSwitchAndReadsActualRate(t *testing.T) {
+	const stubs = `
+function Get-VM($Id){[pscustomobject]@{Id=$Id;Generation=2}}
+function Get-VMHardDiskDrive {}
+function Get-VMFirmware {}
+function Get-VMDvdDrive {}
+function Get-VMNetworkAdapter { $adapter }
+function Connect-VMNetworkAdapter { throw 'unexpected connect' }
+function Disconnect-VMNetworkAdapter { throw 'unexpected disconnect' }
+function Set-VMNetworkAdapter($MaximumBandwidth){$adapter.BandwidthSetting.MaximumBandwidth=$MaximumBandwidth}
+$adapter=[pscustomobject]@{MacAddress='0050565820D2';SwitchName='active';BandwidthSetting=[pscustomobject]@{MaximumBandwidth=0}}
+`
+	params := map[string]any{"vmId": "8fe0c9d0-f5ce-4116-9b0e-bc6c018e30d4", "mac": "0050565820D2", "switch": "configured", "enabled": nil, "egress": 20000000}
+	out, err := runProvider(t, stubs, "nic", params)
+	if err != nil {
+		t.Fatalf("set rate: %v: %s", err, out)
+	}
+	var result Observed
+	if err := json.Unmarshal(out, &result); err != nil || len(result.NICs) != 1 ||
+		result.NICs[0].Switch != "active" || result.NICs[0].Egress != 20000000 {
+		t.Fatalf("NIC after rate change: %s (%v)", out, err)
+	}
+	out, err = runProvider(t, stubs+"function Set-VMNetworkAdapter {}\n", "nic", params)
+	if err == nil || !bytes.Contains(out, []byte("readback")) {
+		t.Fatalf("unchanged rate was not detected: %s (%v)", out, err)
+	}
+}

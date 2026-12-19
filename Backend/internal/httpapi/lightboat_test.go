@@ -138,7 +138,7 @@ func TestLightboatOriginalClient(t *testing.T) {
 	if e = os.WriteFile(path, raw, 0600); e != nil {
 		t.Fatal(e)
 	}
-	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-overlay", path, "http_client.go", "openqz_integration_test.go")
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-overlay", path, "http_client.go", "main.go", "openqz_integration_test.go")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "OPENQZ_TEST_ENDPOINT="+server.URL, "OPENQZ_TEST_KEY="+billingKey)
 	if out, e := cmd.CombinedOutput(); e != nil {

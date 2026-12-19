@@ -50,7 +50,11 @@ func (c *Client) ApplyNetworkRule(ctx context.Context, node master.Node, instanc
 			p["priority"], p["direction"], p["method"] = priority, rule.Direction, rule.Method
 			p["protocol"], p["port"], p["ip"] = rule.Protocol, rule.Port, rule.IP
 		}
-		return c.call(ctx, hostID, instanceID, action, rule.ControllerRuleID+"/"+action, p, nil)
+		key := rule.ControllerRuleID + "/" + action
+		if rule.ControllerTaskID != "" {
+			key += "/" + rule.ControllerTaskID
+		}
+		return c.call(ctx, hostID, instanceID, action, key, p, nil)
 	}
 	if rule.Kind != "port" {
 		return failure("宿主机尚未提供此网络规则能力: " + rule.Kind)

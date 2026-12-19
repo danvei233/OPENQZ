@@ -29,6 +29,9 @@ type input struct {
 }
 
 func (p *Provider) Execute(ctx context.Context, op string, payload any) (json.RawMessage, error) {
+	if op == "firewall.create" || op == "firewall.delete" {
+		return p.firewall(ctx, op, payload)
+	}
 	if strings.HasPrefix(op, "instance.") {
 		return p.provision(ctx, op, payload)
 	}

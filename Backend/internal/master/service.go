@@ -920,7 +920,7 @@ func (s *Service) manageInstance(ctx context.Context, id string, op Operation, e
 			if hostID > 0 {
 				current := InstanceConfiguration(i.Network)
 				for key, value := range op.Configuration {
-					if key == "os_size" {
+					if key == "os_size" || key == "bandwidth" {
 						continue
 					}
 					previous, exists := current[key]
@@ -1034,7 +1034,9 @@ func (s *Service) beginDispatch(ctx context.Context, p Principal, n Node, i Inst
 func (s *Service) finishDispatch(ctx context.Context, n Node, i Instance, op Operation, t Task, create bool) (Task, error) {
 	timeout := 35 * time.Second
 	if i.ControllerHostID > 0 && op.Action == "delete" {
-		timeout = 10 * time.Second
+		// Leave time for the response within the billing RPC's 12s budget.
+		// The reconciler follows an acknowledged task past this deadline.
+		timeout = 10500 * time.Millisecond
 	} else if i.ControllerHostID > 0 && (op.Action == "restart" || op.Action == "stop") {
 		timeout = 3 * time.Minute
 	}

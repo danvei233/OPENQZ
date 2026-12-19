@@ -52,13 +52,14 @@ type Forwarding struct {
 	VsockRemoteOnly  bool   `json:"vsockRemoteOnly"`
 }
 type Config struct {
-	Forwarding *Forwarding       `json:"forwarding,omitempty"`
-	Provision  *Provisioning     `json:"provision,omitempty"`
-	Node       string            `json:"node"`
-	Machines   []Machine         `json:"machines"`
-	Limits     hyperv.Limits     `json:"limits"`
-	ISO        map[string]string `json:"iso"`
-	Backup     string            `json:"backup"`
+	BridgeFirewall bool              `json:"bridgeFirewall,omitempty"`
+	Forwarding     *Forwarding       `json:"forwarding,omitempty"`
+	Provision      *Provisioning     `json:"provision,omitempty"`
+	Node           string            `json:"node"`
+	Machines       []Machine         `json:"machines"`
+	Limits         hyperv.Limits     `json:"limits"`
+	ISO            map[string]string `json:"iso"`
+	Backup         string            `json:"backup"`
 }
 
 var token = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -126,6 +127,11 @@ func (c Config) validate() error {
 type Runner func(context.Context, string, ...string) ([]byte, error)
 
 func Local(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name == "nft" && len(args) == 1 {
+		cmd := exec.CommandContext(ctx, "/usr/sbin/nft", "-f", "-")
+		cmd.Stdin = strings.NewReader(args[0])
+		return cmd.Output()
+	}
 	path := map[string]string{"qemu-img": "/usr/bin/qemu-img", "pvesh": "/usr/bin/pvesh", "qm": "/usr/sbin/qm", "vzdump": "/usr/bin/vzdump", "pvesm": "/usr/sbin/pvesm"}[name]
 	if path == "" {
 		return nil, domain.ErrPVEPlatform
@@ -140,6 +146,7 @@ func Local(ctx context.Context, name string, args ...string) ([]byte, error) {
 }
 
 type Provider struct {
+	ledger   *hyperv.Ledger
 	db       *gorm.DB
 	mu       sync.RWMutex
 	cfg      Config

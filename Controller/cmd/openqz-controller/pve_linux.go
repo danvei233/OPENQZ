@@ -76,6 +76,9 @@ func runPVE(parent context.Context, dir, cfg, guestPath string, log func(error))
 	if err = ledger.RecoverInterrupted(ctx); err != nil {
 		return err
 	}
+	if err = driver.RestoreBridgeFirewall(ctx, ledger); err != nil {
+		return err
+	}
 	s := &hyperv.Service{Platform: driver, Config: conf, Ledger: ledger, NetworkPolicyPath: filepath.Join(state, "network-settings.json")}
 	if raw, e := os.ReadFile(s.NetworkPolicyPath); e == nil {
 		var list []hyperv.HostNetwork

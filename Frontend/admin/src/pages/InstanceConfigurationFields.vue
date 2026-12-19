@@ -50,6 +50,14 @@ const flag = key => [true, 1, '1'].includes(props.modelValue[key])
 </script>
 
 <template>
+  <label v-if="managedInstance && !hideBandwidth" class="field">
+    出站带宽（Mbps，0 不限）
+    <Input
+      name="bandwidth" :model-value="modelValue.bandwidth ?? ''" type="number" min="0" max="10000000" step="1"
+      :disabled="disabled" :required="managedInstance.configuration?.bandwidth != null" placeholder="保持当前带宽"
+      @update:model-value="value => update('bandwidth', value === '' ? '' : Number(value))"
+    />
+  </label>
   <fieldset v-if="managedInstance" class="field min-w-0" :disabled="disabled">
     <legend>磁盘扩容</legend>
     <div class="form-grid">

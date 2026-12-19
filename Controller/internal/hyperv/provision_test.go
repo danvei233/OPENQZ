@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	host "openqz/controller/sdk/host/v1"
@@ -46,8 +47,54 @@ func TestFailedLaunchChargesOnlyUnallocatedRemainder(t *testing.T) {
 	}
 }
 
+func TestCreateStartupMemoryBeforeReservation(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		freeMiB, hypervMiB int
+		start              bool
+		wantShortage       string
+	}{
+		{"balancer below OS", 13128, 5690, true, "5690 MiB"},
+		{"zero is measured", 13128, 0, true, "0 MiB"},
+		{"missing counter", 4096, -1, true, "4096 MiB"},
+		{"physical free below balancer", 4096, 13128, true, "4096 MiB"},
+		{"off does not need startup memory", 4096, 0, false, ""},
+		{"exact fit", 13128, 8192, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, platform := provisionFixture(t)
+			platform.host = map[string]uint64{"logicalCPU": 64, "memory": 128 << 30, "freeMemory": uint64(tc.freeMiB) << 20}
+			if tc.hypervMiB >= 0 {
+				platform.host["hypervAvailableMemory"] = uint64(tc.hypervMiB) << 20
+			}
+			ctx := context.Background()
+			r := createRequest(240, 60)
+			var spec CreateParams
+			if err := json.Unmarshal(r.Params, &spec); err != nil {
+				t.Fatal(err)
+			}
+			spec.Start, spec.MemoryBytes = tc.start, 8192<<20
+			_, err := s.createDiskVM(ctx, r, spec, false)
+			if tc.wantShortage == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantShortage) || !strings.Contains(err.Error(), "8192 MiB") {
+				t.Fatalf("startup shortage not reported: %v", err)
+			}
+			rows, err := s.records(ctx)
+			if err != nil || len(rows) != 0 || !slices.Equal(platform.calls, []string{"host"}) {
+				t.Fatalf("allocated before memory preflight: records=%v calls=%v err=%v", rows, platform.calls, err)
+			}
+		})
+	}
+}
+
 type provisionPlatform struct {
 	calls      []string
+	host       map[string]uint64
 	vm         Observed
 	failDelete bool
 }
@@ -56,6 +103,9 @@ func (p *provisionPlatform) Execute(_ context.Context, action string, input any)
 	p.calls = append(p.calls, action)
 	switch action {
 	case "host":
+		if p.host != nil {
+			return marshal(p.host), nil
+		}
 		return marshal(map[string]uint64{"instances": 1, "logicalCPU": 64, "memory": 128 << 30, "allocatedCPU": 2, "allocatedMemory": 2 << 30}), nil
 	case "storage.inspect":
 		request := input.(map[string]any)

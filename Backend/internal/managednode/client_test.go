@@ -74,6 +74,34 @@ func TestPowerAcceptsBooleanTaskResultAndRefreshesNativeState(t *testing.T) {
 	}
 }
 
+type delayedDeleteHub struct {
+	recordingHub
+	cancel   context.CancelFunc
+	accepted bool
+}
+
+func (h *delayedDeleteHub) Submit(_ context.Context, hostID int64, _, _ string, op hostwire.Operation) (hostcontrol.Task, error) {
+	h.submits = append(h.submits, op)
+	h.cancel()
+	if !h.accepted {
+		return hostcontrol.Task{}, context.DeadlineExceeded
+	}
+	return hostcontrol.Task{ID: 14, HostID: hostID, InstanceID: op.InstanceID, Action: op.Action, State: "running"}, nil
+}
+
+func TestDeleteAwaitsOnlyAcknowledgedTask(t *testing.T) {
+	for _, accepted := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		h := &delayedDeleteHub{cancel: cancel, accepted: accepted}
+		i := master.Instance{ID: "1409", State: "stopped", ControllerHostID: 100, ControllerInstanceID: 1}
+		r, err := (&Client{Hub: h}).Execute(ctx, master.Node{}, i, master.Operation{Action: "delete", TaskID: "receipt"})
+		cancel()
+		if len(h.submits) != 1 || r.Pending != accepted || (err == nil) != accepted {
+			t.Fatalf("accepted=%v, result=%+v, err=%v, submits=%d", accepted, r, err, len(h.submits))
+		}
+	}
+}
+
 func TestDeleteUsesBoundInstanceAndReleasesOwnedResources(t *testing.T) {
 	hub := &recordingHub{}
 	client := &Client{Hub: hub}
