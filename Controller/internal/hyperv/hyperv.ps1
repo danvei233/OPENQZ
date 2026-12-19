@@ -12,7 +12,12 @@ try {
    try {
      $rows=@(Get-CimInstance -ClassName Win32_PerfFormattedData_BalancerStats_HyperVDynamicMemoryBalancer -ErrorAction Stop)
      if($rows.Count -gt 1){$rows=@($rows|Where-Object Name -eq 'System Balancer')}
-     if($rows.Count -eq 1 -and $null -ne $rows[0].AvailableMemory){return [uint64]$rows[0].AvailableMemory*1MB}
+     if($rows.Count -eq 1 -and $null -ne $rows[0].AvailableMemory){
+       # WMI exposes negative headroom as a wrapped 32-bit MiB counter.
+       $mib=[int64]$rows[0].AvailableMemory
+       if($mib -le 0 -or $mib -gt [int32]::MaxValue){return [uint64]0}
+       return [uint64]$mib*1MB
+     }
    } catch {return $null}
  }
  function VMInfo($vm) {

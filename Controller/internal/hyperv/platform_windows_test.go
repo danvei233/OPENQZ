@@ -36,6 +36,7 @@ function Get-CimInstance($ClassName) {
     'Win32_ComputerSystem' {[pscustomobject]@{TotalPhysicalMemory=64GB;NumberOfLogicalProcessors=16}}
     'Win32_PerfFormattedData_BalancerStats_HyperVDynamicMemoryBalancer' {
       if($noCounter){throw 'counter not installed'}
+      if($negativeCounter){return [pscustomobject]@{Name='System Balancer';AvailableMemory=[uint32]4294966446}}
       [pscustomobject]@{Name='System Balancer';AvailableMemory=5690}
     }
   }
@@ -92,6 +93,7 @@ func TestNativeCreateFailure(t *testing.T) {
 		lockImage, keepVM   bool
 	}{
 		{"preflight", "function New-VM {throw 'too late'}", "5690", 8192, false, false},
+		{"wrapped negative available memory", "$negativeCounter=$true", "0 MiB available", 1024, false, false},
 		{"late startup failure", "", "Start-VM failed", 1024, false, false},
 		{"attached template", "$sourceAttached=$true", "attached", 1024, false, false},
 		{"locked template", "function New-VM {throw 'too late'}", "locked", 1024, true, false},

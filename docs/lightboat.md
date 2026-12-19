@@ -54,6 +54,8 @@ OPENQZ_LIGHTBOAT_API_KEY=替换为刚生成的随机密钥
 - **续费、升配已执行，却显示 `operation failed (ok)`**：先核对任务中心与到期时间，不要重复扣款或重试。财务后端与 `automation/lightboat` 插件必须使用同一版 RPC 协议。只更新财务主程序并不会替换旧插件。使用与财务后端相同提交的源码，在小黑 `backend` 下执行 `go build -trimpath -o plugin ./plugin-demo/pluginv1/automation_lightboat`（目标系统与架构须一致）。备份插件，替换对应平台的 `plugins/automation/lightboat/bin/<系统>_<架构>/plugin` 并重新加载。确认实际运行的插件与新文件的校验值一致。写操作应返回 `OperationResult.ok=true`。
 - **重启后所有主机都无法刷新**：检查财务服务进程的代理环境、域名解析及 HTTPS 连通性。调度器显示执行完毕不代表每台主机都已同步。若仅单台报找不到记录，逐个核对插件实例、上游编号和归属，不要按相似名称自动重绑。
 - **带宽**：新被控按主网卡出站 Mbps 下发并回读；单改带宽无需关机，`0` 取消上限。更改 CPU、内存或磁盘仍须先关机。Hyper-V 开通还受实际可启动内存约束，额度剩余并不等于主机可启动内存。
+- **Hyper-V 交付**：检查系统盘实际可用空间、模板是否被挂载，以及 Hyper-V 的 System Balancer 可用内存。计数器为负时可能呈现接近 4294967296 的无符号值，此时按 0 MiB 处理。禁止直接卸载正在作为差分盘父盘或被虚拟机引用的 VHDX。
+- **旧版轻舟开通成功但无法登录**：任务成功只确认创建流程。先看控制台是否进入系统，再核对初始化光盘中的网卡 MAC 与 IP、来宾初始化服务、实际地址和外部端口。若旧 Debian 的 `networking.service` 提示缺少 `/etc/network/interfaces`，先用独立测试机验收模板；不要把重置网络接口的成功回执当作 SSH 已恢复。新控制器请单独验收已注入 Guest 的镜像。
 - **防火墙**：财务端方向为 `In/Out`，动作为 `allowed/denied`。PVE 需要配置[相应的防火墙模式](controller-install.md#pve-firewall)。快照、备份在财务接口使用状态枚举：1 创建中、2 可用、3 失败、4 恢复中、5 删除中。
 
 ## 5. 验证
