@@ -58,7 +58,7 @@ func (c *Client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer response.Body.Close()
 		if response.StatusCode == 401 {
-			c.loggedIn = false
+			c.expireSession()
 			http.Error(w, "iKuai 会话已过期，请刷新页面", 401)
 			return
 		}
@@ -66,6 +66,12 @@ func (c *Client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil || len(data) > 16<<20 {
 			http.Error(w, "router response exceeds 16 MiB", 502)
 			return
+		}
+		if path == "/Action/call" {
+			var reply struct{ Result int }
+			if json.Unmarshal(data, &reply) == nil && sessionExpired(reply.Result) {
+				c.expireSession()
+			}
 		}
 		status = response.StatusCode
 		asset = routerAsset{data, response.Header.Get("Content-Type")}

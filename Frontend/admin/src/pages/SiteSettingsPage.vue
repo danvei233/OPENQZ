@@ -5,6 +5,7 @@ import { reactive, ref, watch } from 'vue'
 import { Textarea } from '@/components/ui/textarea'
 
 import Feedback from '../components/Feedback.vue'
+import LightboatSettings from '../components/LightboatSettings.vue'
 import PageHeader from '../components/PageHeader.vue'
 import Button from '../components/ui/Button.vue'
 import Input from '../components/ui/Input.vue'
@@ -30,11 +31,13 @@ const saving = ref(false)
 const uploading = ref('')
 const error = ref('')
 const success = ref('')
+const billing = ref(null)
 
 async function refresh() {
   if (loading.value)
     return
   loading.value = true
+  billing.value?.refresh()
   error.value = ''
   try {
     Object.assign(settings, await props.api.siteSettings())
@@ -152,4 +155,5 @@ watch(() => props.active, (active) => {
       </div>
     </fieldset>
   </form>
+  <LightboatSettings ref="billing" :api="api" :active="active" />
 </template>

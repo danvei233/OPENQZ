@@ -106,21 +106,21 @@ func run() error {
 	}
 	service := master.New(repository, client)
 	service.ExpiryGuard = master.ExpiryGuard{Disabled: !mode.expiryEnabled(), BlockDelete: mode.blockDelete, ArmOnSave: mode.armExpiryOnSave}
-	if key := os.Getenv("OPENQZ_LIGHTBOAT_API_KEY"); key != "" && !mode.readOnly {
-		if len(key) < 24 || strings.TrimSpace(key) != key {
-			log.Print("小黑财务接口已关闭：OPENQZ_LIGHTBOAT_API_KEY 至少 24 字节且首尾须无空格")
+	if !mode.readOnly {
+		key := os.Getenv("OPENQZ_LIGHTBOAT_API_KEY")
+		if key != "" && !lightboat.ValidKey(key) {
+			log.Print("已忽略无效的 OPENQZ_LIGHTBOAT_API_KEY：至少 24 字节且首尾须无空格")
+		}
+		var hosts lightboat.Hosts
+		var placement lightboat.Placement
+		if managedClient != nil {
+			hosts, placement = config.HostControl, managedClient
+		}
+		config.Lightboat, err = lightboat.New(context.Background(), service, repository, hosts, placement)
+		if err != nil {
+			log.Printf("小黑财务接口已关闭：%v", err)
 		} else {
-			var hosts lightboat.Hosts
-			var placement lightboat.Placement
-			if managedClient != nil {
-				hosts, placement = config.HostControl, managedClient
-			}
-			config.Lightboat, err = lightboat.New(context.Background(), service, repository, hosts, placement)
-			if err != nil {
-				log.Printf("小黑财务接口已关闭：%v", err)
-			} else {
-				config.LightboatKey = key
-			}
+			config.LightboatKey = key
 		}
 	}
 	handler := mode.guard(httpapi.New(service, config))

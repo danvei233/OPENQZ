@@ -33,8 +33,38 @@ func (s *Store) SaveSiteSettings(ctx context.Context, settings master.SiteSettin
 		return err
 	}
 	row := settingRow{Key: "site", ValueJSON: string(data)}
+	return s.saveSetting(ctx, row)
+}
+
+func (s *Store) saveSetting(ctx context.Context, row settingRow) error {
 	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "key"}},
 		DoUpdates: clause.AssignmentColumns([]string{"value_json"}),
 	}).Create(&row).Error
+}
+
+const billingKeySetting = "lightboat_api_digest"
+
+// A missing setting inherits the deployment key. An empty digest explicitly
+// disables the integration, including on restart.
+func (s *Store) LightboatDigest(ctx context.Context) (string, bool, error) {
+	var row settingRow
+	err := s.db.WithContext(ctx).Where(&settingRow{Key: billingKeySetting}).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var digest string
+	err = json.Unmarshal([]byte(row.ValueJSON), &digest)
+	return digest, true, err
+}
+
+func (s *Store) SaveLightboatDigest(ctx context.Context, digest string) error {
+	data, err := json.Marshal(digest)
+	if err != nil {
+		return err
+	}
+	return s.saveSetting(ctx, settingRow{Key: billingKeySetting, ValueJSON: string(data)})
 }

@@ -140,32 +140,44 @@ func (c *Client) login(ctx context.Context) error {
 func (c *Client) TestConnection(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.loggedIn = false
+	c.expireSession()
 	return c.login(ctx)
 }
+
+func sessionExpired(result int) bool {
+	return result == 10001 || result == 10002 || result == 10014
+}
+
+// The router can expire sess_key without clearing the HTTP cookie. Caller holds mu.
+func (c *Client) expireSession() {
+	c.loggedIn = false
+	c.http.Jar, _ = cookiejar.New(nil)
+}
+
 func (c *Client) action(ctx context.Context, a string, p any) (json.RawMessage, error) {
-	if !c.loggedIn {
-		if e := c.login(ctx); e != nil {
-			return nil, e
+	for attempt := 0; ; attempt++ {
+		if !c.loggedIn {
+			if err := c.login(ctx); err != nil {
+				return nil, err
+			}
 		}
-	}
-	call := func() (response, error) {
-		return c.post(ctx, "/Action/call", map[string]any{"func_name": "dnat", "action": a, "param": p})
-	}
-	r, e := call()
-	if a == "show" && (r.Result == 10001 || r.Result == 10002 || errors.Is(e, domain.ErrRouterSession)) {
-		c.loggedIn = false
-		if e = c.login(ctx); e == nil {
-			r, e = call()
+		r, err := c.post(ctx, "/Action/call", map[string]any{"func_name": "dnat", "action": a, "param": p})
+		if errors.Is(err, domain.ErrRouterSession) || (err == nil && sessionExpired(r.Result)) {
+			c.expireSession()
+			// Replay only reads; mutations use their regular readback to check the outcome.
+			if a == "show" && attempt == 0 {
+				continue
+			}
+			return nil, domain.ErrRouterSession
 		}
+		if err != nil {
+			return nil, err
+		}
+		if r.Result != 30000 {
+			return nil, domain.RouterOperation(r.Result)
+		}
+		return r.Data, nil
 	}
-	if e != nil {
-		return nil, e
-	}
-	if r.Result != 30000 {
-		return nil, domain.RouterOperation(r.Result)
-	}
-	return r.Data, nil
 }
 func (c *Client) List(ctx context.Context) ([]hyperv.Rule, error) {
 	c.mu.Lock()

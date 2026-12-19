@@ -126,6 +126,8 @@ func New(service *master.Service, config Config) http.Handler {
 	admin.PUT("/settings/expiry", server.saveExpirySettings)
 	admin.GET("/settings/site", server.siteSettings)
 	admin.PUT("/settings/site", server.saveSiteSettings)
+	admin.GET("/settings/lightboat", server.lightboatSettings)
+	admin.PUT("/settings/lightboat", server.lightboatSettings)
 	admin.POST("/settings/site-images", server.uploadSiteImage)
 	admin.GET("/instances", server.instances)
 	admin.GET("/instances/network-candidates", server.provisioningNetworkCandidates)

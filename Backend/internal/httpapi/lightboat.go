@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/subtle"
 	"net/http"
 	"net/url"
 	"strings"
@@ -9,11 +8,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	hostwire "openqz/host-protocol"
+	"openqz/internal/lightboat"
 	"openqz/internal/master"
 )
 
 func (s *Server) lightboatRoutes(r *gin.Engine) {
-	if s.config.Lightboat == nil || len(s.config.LightboatKey) < 24 {
+	if s.config.Lightboat == nil {
 		return
 	}
 	for _, base := range []string{"/index.php/api/cloud/", "/api/cloud/"} {
@@ -34,7 +34,11 @@ func (s *Server) lightboatAction(action string) gin.HandlerFunc {
 		if action == "findport" {
 			success = 0
 		}
-		if len(c.Request.Header.Values("apikey")) != 1 || subtle.ConstantTimeCompare([]byte(c.GetHeader("apikey")), []byte(s.config.LightboatKey)) != 1 {
+		key, ok := s.activeLightboatKey(c)
+		if !ok {
+			return
+		}
+		if len(c.Request.Header.Values("apikey")) != 1 || !key.Accepts(c.GetHeader("apikey")) {
 			c.JSON(401, gin.H{"code": 1 - success, "msg": "请核对当前主控的轻舟接口密钥"})
 			return
 		}
@@ -162,6 +166,9 @@ func (s *Server) lightboatLaunch(c *gin.Context, action string, form url.Values)
 }
 func (s *Server) redeemLightboat(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	if _, ok := s.activeLightboatKey(c); !ok {
+		return
+	}
 	var in struct {
 		Ticket string `json:"ticket"`
 	}
@@ -186,4 +193,16 @@ func (s *Server) redeemLightboat(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"token": g.session, "id": i.ID, "name": i.Name, "vnc": g.kind == "vnc_view"})
+}
+
+func (s *Server) activeLightboatKey(c *gin.Context) (lightboat.KeyStatus, bool) {
+	key, err := s.config.Lightboat.KeyStatus(c.Request.Context(), s.config.LightboatKey)
+	if err != nil {
+		apiFailure(c, 503, "BILLING_UNAVAILABLE", "财务接口配置读取失败，请稍后重试")
+		return lightboat.KeyStatus{}, false
+	}
+	if !key.Enabled {
+		c.Status(404)
+	}
+	return key, key.Enabled
 }

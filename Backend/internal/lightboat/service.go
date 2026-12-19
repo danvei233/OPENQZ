@@ -15,6 +15,8 @@ import (
 )
 
 type Repository interface {
+	LightboatDigest(context.Context) (string, bool, error)
+	SaveLightboatDigest(context.Context, string) error
 	LightboatIDs(context.Context) (map[string]map[string]string, error)
 	NamedBusinessID(context.Context, string, string) (string, error)
 	SearchBillingInstances(context.Context, string, int, int) ([]master.Instance, error)
