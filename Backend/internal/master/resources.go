@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"strings"
 
 	"openqz/domain"
@@ -97,6 +98,16 @@ func (s *Service) validateResource(ctx context.Context, kind string, data, patch
 		return err
 	}
 	if kind == "lines" {
+		for key, allowed := range map[string][]string{
+			"controllerPolicy": {"auto", "managed", "legacy"},
+			"imagePolicy":      {"union", "intersection"},
+			"schedulePolicy":   {"resources", "count"},
+		} {
+			value, _ := data[key].(string)
+			if _, ok := data[key]; ok && !slices.Contains(allowed, value) {
+				return fmt.Errorf("%w: 线路策略 %s 的值无效", ErrInvalid, key)
+			}
+		}
 		cidr, _ := data["natCidr"].(string)
 		gateway, _ := data["natGateway"].(string)
 		if (cidr != "" || gateway != "") && !ValidSubnet(cidr, gateway) {

@@ -24,6 +24,7 @@ import (
 )
 
 type Media struct {
+	SystemID    string    `json:"systemId,omitempty"`
 	Generation  int       `json:"generation,omitempty"`
 	VirtualSize uint64    `json:"virtualSize,omitempty"`
 	GuestOS     string    `json:"guestOs,omitempty"`
@@ -96,22 +97,23 @@ func mediaFamily(text string) string {
 	}
 	return ""
 }
-func classifyMedia(path, root, owner string, stamps map[string]time.Time) (family, source string, generation int, virtualSize uint64) {
+func classifyMedia(path, root, owner string, stamps map[string]time.Time) (family, source string, generation int, virtualSize uint64, systemID string) {
 	side := path + ".meta.json"
 	if file, e := secureFile(root, side); e == nil {
 		if st, e := os.Stat(file); e == nil && st.Size() <= 64<<10 {
 			stamps[side] = st.ModTime()
 			var m struct {
-				GuestOS, OSType string
-				Tags            []string
-				Generation      int
-				VirtualSize     uint64
+				GuestOS, OSType, SystemID string
+				Tags                      []string
+				Generation                int
+				VirtualSize               uint64
 			}
 			if b, e := os.ReadFile(file); e == nil && json.Unmarshal(b, &m) == nil {
 				if m.Generation == 1 || m.Generation == 2 {
 					generation = m.Generation
 				}
 				virtualSize = m.VirtualSize
+				systemID = strings.TrimSpace(m.SystemID)
 				for _, tag := range append([]string{m.GuestOS, m.OSType}, m.Tags...) {
 					if family = mediaFamily(tag); family != "" {
 						source = "meta"
@@ -201,8 +203,8 @@ func (s *Service) scanMedia(directories map[string]time.Time) (Catalog, error) {
 					return fmt.Errorf("register media %s: %w", filepath.Base(path), err)
 				}
 			}
-			family, source, generation, virtualSize := classifyMedia(path, anchor, s.Config.MediaOwners[ref], directories)
-			rows = append(rows, Media{Generation: generation, VirtualSize: virtualSize, GuestOS: family, OSFrom: source, ID: id, Ref: ref, Kind: kind, Name: filepath.Base(path), Size: v.Size(), ModifiedAt: v.ModTime().UTC(), path: path})
+			family, source, generation, virtualSize, systemID := classifyMedia(path, anchor, s.Config.MediaOwners[ref], directories)
+			rows = append(rows, Media{SystemID: systemID, Generation: generation, VirtualSize: virtualSize, GuestOS: family, OSFrom: source, ID: id, Ref: ref, Kind: kind, Name: filepath.Base(path), Size: v.Size(), ModifiedAt: v.ModTime().UTC(), path: path})
 			return nil
 		})
 		if e != nil {
@@ -350,7 +352,7 @@ func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.I
 	if s.Config.VSOCK != nil {
 		suffix = "-guest.qcow2"
 		peer = s.Config.ResolveCID(b.VMID)
-		family, _, generation, _ := classifyMedia(src, filepath.Dir(src), "", map[string]time.Time{})
+		family, _, generation, _, _ := classifyMedia(src, filepath.Dir(src), "", map[string]time.Time{})
 		vm, err := s.observe(ctx, b)
 		if err != nil {
 			return nil, err

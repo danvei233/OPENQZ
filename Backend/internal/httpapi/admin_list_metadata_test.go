@@ -48,7 +48,8 @@ func TestAdminListsIncludeQZColumns(t *testing.T) {
 	}
 	var node map[string]any
 	request(http.MethodPost, "nodes", `{"name":"A","type":"kvm","url":"http://localhost","apiKey":"secret"}`, 201, &node)
-	request(http.MethodPost, "nodes", `{"name":"B","type":"hyperv","url":"http://localhost","apiKey":"secret"}`, 201, nil)
+	request(http.MethodPost, "nodes", `{"name":"B","type":"hyperv","url":"http://localhost","apiKey":"secret"}`, 409, nil)
+	request(http.MethodPost, "nodes", `{"name":"B","type":"hyperv","url":"http://localhost:8001","apiKey":"secret"}`, 201, nil)
 	task, err := s.Create(ctx, master.Instance{Name: "vm", NodeID: businessID(t, node["id"]), OS: "noble", OSType: "ubuntu", CPU: 1, MemoryMB: 512, DiskGB: 10}, "system-password", "instance-password")
 	if err != nil {
 		t.Fatal(err)

@@ -4,12 +4,13 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"openqz/internal/hostcontrol"
 	"openqz/internal/master"
@@ -19,16 +20,15 @@ type candidate struct {
 	node  master.Node
 	host  int64
 	image master.PortalImage
-	name  string
 	id    int64
 }
 
 func (s *Service) imageID(ctx context.Context, img master.PortalImage) (int64, error) {
 	id := img.ID
 	if strings.HasPrefix(id, "media-") {
-		key := fmt.Sprintf("%x", sha256.Sum256([]byte(img.OSType+":"+img.FileName)))
+		key := templateKey(img)
 		var e error
-		id, e = s.repo.NamedBusinessID(ctx, "lightboat-template", key)
+		id, e = s.repo.BillingTemplateID(ctx, key, formerKeys(img))
 		if e != nil {
 			return 0, e
 		}
@@ -39,66 +39,277 @@ func (s *Service) imageID(ctx context.Context, img master.PortalImage) (int64, e
 	}
 	return n, nil
 }
+
+// The plugin specifies a line, not a physical node. Determine ownership
+// before looking at availability: discovery failures must never elect legacy.
+// InspectLine uses exactly the same discovery and filtering as the billing API.
+// Return partial observations even when the line cannot accept any new orders.
+func (s *Service) InspectLine(ctx context.Context, line string) (row, error) {
+	l, err := s.repo.Resource(ctx, "lines", line)
+	if err != nil {
+		return nil, err
+	}
+	report := row{}
+	items, err := s.discover(ctx, map[string]row{line: l}, 256, 2048*1024, report)
+	if err != nil {
+		if !errors.Is(err, master.ErrConflict) {
+			return nil, err
+		}
+		report["error"] = err.Error()
+	}
+	report["images"] = imageRows(items)
+	return report, nil
+}
 func (s *Service) candidates(ctx context.Context, lines map[string]row, cpu, memory int) ([]candidate, error) {
-	nodes, e := s.core.Nodes(ctx)
-	if e != nil {
-		return nil, e
+	return s.discover(ctx, lines, cpu, memory, nil)
+}
+func (s *Service) discover(ctx context.Context, lines map[string]row, cpu, memory int, report row) ([]candidate, error) {
+	nodes, err := s.core.Nodes(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var hosts []hostcontrol.Host
 	if s.hosts != nil {
-		hosts, e = s.hosts.Hosts(ctx)
-		if e != nil {
-			return nil, e
+		hosts, err = s.hosts.Hosts(ctx)
+	} else {
+		hosts, err = s.repo.BillingHosts(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	managed := map[string]bool{}
+	byNode := map[string][]hostcontrol.Host{}
+	for _, h := range hosts {
+		// Enrollment can assign a default line before the resource node is selected.
+		if h.RevokedAt != nil || h.NodeID <= 0 {
+			continue
+		}
+		if h.LineID > 0 {
+			managed[text(h.LineID)] = true
+		}
+		byNode[text(h.NodeID)] = append(byNode[text(h.NodeID)], h)
+	}
+	for _, n := range nodes {
+		if len(byNode[n.ID]) > 0 {
+			managed[text(n.Options["line_id"])] = true
 		}
 	}
-	var out []candidate
-	var unavailable error
+	for line, l := range lines {
+		switch text(l["controllerPolicy"]) {
+		case "managed":
+			managed[line] = true
+		case "legacy":
+			managed[line] = false
+		case "", "auto":
+		default:
+			return nil, invalid("线路控制器策略无效")
+		}
+		if report != nil {
+			report["managed"] = managed[line]
+		}
+	}
+	expected := map[string]int{}
+	for _, h := range hosts {
+		if h.RevokedAt == nil && h.NodeID > 0 {
+			expected[text(h.LineID)]++
+		}
+	}
+
+	type source struct {
+		name   string
+		node   master.Node
+		host   int64
+		images []master.PortalImage
+		err    error
+	}
+	var sources []source
+	legacy := map[string][]master.PortalImage{}
 	for _, n := range nodes {
-		line := text(n.Options["line_id"])
-		state := text(n.Options["state"])
+		line, state := text(n.Options["line_id"]), text(n.Options["state"])
 		if lines[line] == nil || state == "0" || state == "2" {
 			continue
 		}
-		var sources []int64
-		for _, h := range hosts {
-			if h.RevokedAt == nil && text(h.NodeID) == n.ID && text(h.LineID) == line && h.Platform == n.Type {
-				sources = append(sources, h.ID)
-			}
+		if len(byNode[n.ID]) > 1 {
+			return nil, fmt.Errorf("%w: 资源节点 %s 重复绑定多个新控制器，请先解除多余绑定", master.ErrConflict, n.Name)
 		}
-		if n.URL != "" {
-			sources = append(sources, 0)
+		if managed[line] {
+			for _, h := range byNode[n.ID] {
+				if text(h.LineID) == line && h.Platform == n.Type && s.hosts != nil && s.placement != nil {
+					sources = append(sources, source{node: n, host: h.ID, name: h.Name})
+				}
+			}
+		} else if n.URL != "" {
+			if _, ok := legacy[line]; !ok {
+				legacy[line], err = s.core.LineImages(ctx, line, cpu, memory)
+				if err != nil {
+					return nil, err
+				}
+			}
+			sources = append(sources, source{node: n, images: legacy[line]})
 		}
-		for _, host := range sources {
-			var images []master.PortalImage
-			if host > 0 {
-				images, e = s.core.ManagedTemplates(ctx, host, n.Type, "")
-			} else {
-				images, e = s.core.LineImages(ctx, line, cpu, memory)
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 6)
+	for k := range sources {
+		v := &sources[k]
+		if v.host == 0 {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			v.images, v.err = s.core.ManagedTemplates(ctx, v.host, v.node.Type, "")
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var out []candidate
+	ready := map[string]bool{}
+	failures := map[string]string{}
+	ids := map[string]int64{}
+	var diagnostics []row
+	shared := map[string]map[int64]int{}
+	for _, v := range sources {
+		line := text(v.node.Options["line_id"])
+		var entry row
+		if report != nil {
+			entry = row{"node": v.node.Name, "nodeId": v.node.ID, "hostId": v.host, "platform": v.node.Type, "name": v.name, "images": []row{}}
+			diagnostics = append(diagnostics, entry)
+		}
+		counts := map[string]int{}
+		for _, img := range v.images {
+			counts[templateKey(img)]++
+		}
+		var media []row
+		if v.err != nil {
+			failures[line] = fmt.Sprintf("被控 %d 未返回镜像，请检查连接", v.host)
+		} else if len(v.images) == 0 {
+			failures[line] = "节点没有可用模板"
+		}
+		for _, img := range v.images {
+			key := "legacy:" + img.ID
+			if v.host > 0 {
+				key = templateKey(img)
+				if counts[key] != 1 || img.SystemID != "" && !validSystemID.MatchString(img.SystemID) {
+					failures[line] = fmt.Sprintf("被控 %d 上的系统标识无效或重复，请检查 %s", v.host, img.FileName)
+					if entry != nil {
+						media = append(media, row{"file": img.FileName, "systemId": systemCode(img), "error": "系统标识无效或重复"})
+					}
+					continue
+				}
 			}
-			if e != nil {
-				if host == 0 {
-					return nil, e
+			if _, ok := ids[key]; !ok {
+				ids[key], err = s.imageID(ctx, img)
+				if err != nil {
+					return nil, err
 				}
-				unavailable = fmt.Errorf("%w: 被控 %d 未返回镜像，请检查连接", master.ErrConflict, host)
-				continue
 			}
-			for _, img := range images {
-				id, e := s.imageID(ctx, img)
-				if e != nil {
-					return nil, e
-				}
-				name := img.Name
-				if host > 0 {
-					name += " · " + n.Type + " 新控制器"
-				}
-				out = append(out, candidate{n, host, img, name, id})
+			id := ids[key]
+			if entry != nil {
+				media = append(media, row{"file": img.FileName, "systemId": systemCode(img), "id": id, "type": img.OSType, "explicit": img.SystemID != ""})
+			}
+			if shared[line] == nil {
+				shared[line] = map[int64]int{}
+			}
+			shared[line][id]++
+			out = append(out, candidate{v.node, v.host, img, id})
+		}
+		if entry != nil {
+			entry["images"] = media
+			if len(v.images) == 0 {
+				entry["error"] = failures[line]
 			}
 		}
 	}
-	if len(out) == 0 && unavailable != nil {
-		return nil, unavailable
+	if report != nil {
+		report["nodes"] = diagnostics
+	}
+	kept := out[:0]
+	for _, v := range out {
+		line := text(v.node.Options["line_id"])
+		if v.host > 0 && text(lines[line]["imagePolicy"]) == "intersection" && shared[line][v.id] != expected[line] {
+			if failures[line] == "" {
+				failures[line] = "没有所有绑定节点都支持的模板，请检查离线节点和系统标识"
+			}
+			continue
+		}
+		ready[line] = true
+		kept = append(kept, v)
+	}
+	out = kept
+	for line := range lines {
+		if managed[line] && !ready[line] {
+			return nil, fmt.Errorf("%w: 线路 %d 新控制器不可用：%s", master.ErrConflict, s.ids["lines"].public(line), cmp.Or(failures[line], "请检查控制器是否启用，以及物理节点、线路和虚拟化平台的绑定"))
+		}
 	}
 	return out, nil
+}
+func (s *Service) place(ctx context.Context, i *master.Instance, items []candidate, policy string) (string, error) {
+	legacy, managed, err := s.repo.BillingLoads(ctx)
+	if err != nil {
+		return "", err
+	}
+	load := func(v candidate) int64 { return legacy[v.node.ID] + managed[v.host] }
+	scores := map[int64]float64{}
+	for _, v := range items {
+		if v.host > 0 {
+			if score, ok := s.placement.BillingHeadroom(ctx, v.host, i.CPU, i.MemoryMB); ok {
+				if score < 0 {
+					scores[v.host] = -1
+				} else {
+					scores[v.host] = score + 1
+				}
+			}
+		}
+	}
+	sort.SliceStable(items, func(a, b int) bool {
+		if policy != "count" && scores[items[a].host] != scores[items[b].host] {
+			return scores[items[a].host] > scores[items[b].host]
+		}
+		return load(items[a]) < load(items[b])
+	})
+	var reason error
+	for _, v := range items {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if limit := number(v.node.Options["max_vm_number"]); limit > 0 && load(v) >= int64(limit) {
+			continue
+		}
+		if scores[v.host] < 0 {
+			reason = fmt.Errorf("%w: 被控 %d 可用内存不足，本次需要 %d MiB", master.ErrConflict, v.host, i.MemoryMB)
+			continue
+		}
+		mode := "public"
+		if i.PortLimit > 0 || v.node.Options["is_nat"] == true || number(v.node.Options["is_nat"]) == 1 {
+			mode = "nat"
+		}
+		if v.host > 0 {
+			pool, network, role, e := s.placement.BillingPlacement(ctx, v.host, mode)
+			if e != nil {
+				reason = e
+				continue
+			}
+			stock, e := s.core.ManagedCandidates(ctx, v.node.ID, v.host, network)
+			if e != nil {
+				reason = e
+				continue
+			}
+			if role == "nat" && stock.NATAvailable == 0 || role == "public" && stock.PublicAvailable == 0 {
+				reason = fmt.Errorf("%w: 被控 %d 的 %s 网络无可用 IP", master.ErrConflict, v.host, role)
+				continue
+			}
+			i.StoragePoolID, i.NetworkID, mode = pool, network, role
+		}
+		i.NodeID, i.ControllerHostID, i.OS, i.OSType = v.node.ID, v.host, v.image.FileName, v.image.OSType
+		return mode, nil
+	}
+	if reason != nil {
+		return "", fmt.Errorf("新控制器无法开通：%w", reason)
+	}
+	return "", fmt.Errorf("%w: 该镜像的可用节点均已达到实例数上限", master.ErrConflict)
 }
 func (s *Service) lines(ctx context.Context, f url.Values) (map[string]row, error) {
 	var id string
@@ -151,36 +362,38 @@ func (s *Service) catalog(ctx context.Context, action string, f url.Values) (any
 		}
 		return products, nil
 	case "mirror_image":
-		items, e := s.candidates(ctx, lines, 256, 2048*1024)
+		var items []candidate
+		if f.Get("host_id") != "" || f.Get("hostid") != "" {
+			i, err := s.Instance(ctx, f)
+			if err != nil {
+				return nil, err
+			}
+			items, e = s.hostImages(ctx, i, f)
+		} else {
+			items, e = s.candidates(ctx, lines, 256, 2048*1024)
+		}
 		if e != nil {
 			return nil, e
 		}
-		seen := map[int64]bool{}
-		for _, v := range items {
-			if !seen[v.id] {
-				out = append(out, row{"id": v.id, "name": v.name, "type": v.image.OSType})
-				seen[v.id] = true
-			}
-		}
+		out = imageRows(items)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i]["id"].(int64) < out[j]["id"].(int64) })
 	return out, nil
 }
 func (s *Service) reinstall(ctx context.Context, i master.Instance, f url.Values) (any, error) {
-	images, e := s.core.PortalImages(ctx, admin, i.ID)
+	items, e := s.hostImages(ctx, i, f)
 	if e != nil {
 		return nil, e
 	}
-	for _, img := range images {
-		id, e := s.imageID(ctx, img)
-		if e != nil {
-			return nil, e
-		}
-		if strconv.FormatInt(id, 10) == f.Get("template_id") {
-			return task(s.core.Act(ctx, admin, i.ID, master.Operation{Action: "reinstall", OS: img.FileName, OSType: img.OSType, Password: f.Get("password")}))
-		}
+	matches, e := s.matchImages(ctx, items, f.Get("template_id"), true)
+	if e != nil {
+		return nil, e
 	}
-	return nil, invalid("当前主机无法使用该模板，请重新同步该线路的系统镜像并检查系统类型")
+	if len(matches) != 1 {
+		return nil, invalid("当前节点不支持此镜像，请在主机控制台查看可重装的系统")
+	}
+	img := matches[0].image
+	return task(s.core.Act(ctx, admin, i.ID, master.Operation{Action: "reinstall", OS: img.FileName, OSType: img.OSType, Password: f.Get("password")}))
 }
 func (s *Service) create(ctx context.Context, f url.Values) (any, error) {
 	if !master.ValidBusinessID(f.Get("line_id")) || f.Get("os") == "" || !f.Has("cpu") || !f.Has("memory") {
@@ -217,29 +430,17 @@ func (s *Service) create(ctx context.Context, f url.Values) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	var chosen *candidate
-	for k, v := range items {
-		if v.name != f.Get("os") && text(v.id) != f.Get("os") && v.image.FileName != f.Get("os") {
-			continue
-		}
-		if chosen != nil && chosen.id != v.id {
-			return nil, invalid("系统名称匹配多个镜像，请使用镜像编号")
-		}
-		if v.host == 0 && v.node.InstanceCount != nil {
-			if max := number(v.node.Options["max_vm_number"]); max > 0 && *v.node.InstanceCount >= int64(max) {
-				continue
-			}
-			if chosen != nil && chosen.node.InstanceCount != nil && *chosen.node.InstanceCount <= *v.node.InstanceCount {
-				continue
-			}
-		}
-		chosen = &items[k]
+	matches, e := s.matchImages(ctx, items, f.Get("os"), false)
+	if e != nil {
+		return nil, e
 	}
-	if chosen == nil {
+	if len(matches) == 0 {
+		if len(items) > 0 && items[0].host > 0 {
+			return nil, invalid("该线路在线的新控制器没有匹配的 Guest 模板，请检查被控连接和模板名称并重新同步镜像")
+		}
 		return nil, invalid("该线路无可用节点或镜像与配置不匹配，请检查节点容量并同步镜像")
 	}
-	l := lines[text(chosen.node.Options["line_id"])]
-	i.NodeID, i.ControllerHostID, i.OS, i.OSType = chosen.node.ID, chosen.host, chosen.image.FileName, chosen.image.OSType
+	l := lines[text(matches[0].node.Options["line_id"])]
 	if i.SnapshotLimit, e = integer(f, "snapshot", number(l["snapshotNum"]), 0, 1000); e != nil {
 		return nil, e
 	}
@@ -254,18 +455,13 @@ func (s *Service) create(ctx context.Context, f url.Values) (any, error) {
 		limit := number(l["reinstallNum"])
 		i.ReinstallLimit = &limit
 	}
-	mode := "public"
-	if i.PortLimit > 0 || chosen.node.Options["is_nat"] == true || number(chosen.node.Options["is_nat"]) == 1 {
-		mode = "nat"
-	}
-	if chosen.host > 0 {
-		if s.placement == nil {
-			return nil, master.ErrConflict
-		}
-		i.StoragePoolID, i.NetworkID, mode, e = s.placement.BillingPlacement(ctx, chosen.host, mode)
-		if e != nil {
-			return nil, e
-		}
+	lineID, _ := strconv.ParseUint(f.Get("line_id"), 10, 64)
+	lock := &s.orders[lineID%uint64(len(s.orders))]
+	lock.Lock()
+	defer lock.Unlock()
+	mode, e := s.place(ctx, &i, matches, text(l["schedulePolicy"]))
+	if e != nil {
+		return nil, e
 	}
 	i.Configuration = row{"bandwidth": bw, "is_nat": mode == "nat"}
 	pwd := cmp.Or(f.Get("sys_pwd"), "Qz9!"+rand.Text()[:16])

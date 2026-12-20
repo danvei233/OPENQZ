@@ -118,6 +118,19 @@ func New(service *master.Service, config Config) http.Handler {
 	admin.PUT("/customers/:id", server.updateCustomer)
 	admin.DELETE("/customers/:id", server.deleteCustomer)
 	admin.GET("/resources/:kind", server.resources)
+	admin.GET("/resources/lines/:id/images", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		if server.config.Lightboat == nil {
+			c.JSON(503, gin.H{"error": "线路调度服务不可用"})
+			return
+		}
+		data, err := server.config.Lightboat.InspectLine(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			writeError(c, err)
+			return
+		}
+		c.JSON(200, data)
+	})
 	admin.POST("/resources/:kind", server.addResource)
 	admin.POST("/resources/:kind/batch", server.batchResources)
 	admin.PUT("/resources/:kind/:id", server.updateResource)

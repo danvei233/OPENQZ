@@ -98,6 +98,7 @@ it('continues the selected nodes after a forwarding request fails and displays b
 
 it('submits the six-digit host pairing code as a string and shows the connected host', async () => {
   const api = {
+    listResources: vi.fn(async (kind: string) => kind === 'areas' ? [{ id: '3', name: '地区' }] : [{ id: '5', areaId: '3', name: '线路' }]),
     nodes: vi.fn().mockResolvedValue([]),
     managedHosts: vi.fn()
       .mockResolvedValueOnce([])
@@ -106,17 +107,20 @@ it('submits the six-digit host pairing code as a string and shows the connected 
     hostPairing: vi.fn().mockResolvedValue({ hostId: 17, online: true }),
   }
   const root = mount(NodesPage, {
-    props: { api, active: true, permissions: ['nodes.read', 'nodes.write'] },
+    props: { api, active: true, permissions: ['nodes.read', 'nodes.write', 'resources.read'] },
     global: { stubs: { Dialog: { props: ['open'], template: '<section v-if="open"><slot /></section>' } } },
   })
   try {
     await flushPromises()
     await root.findAll('button').find(button => button.text() === '添加宿主机')!.trigger('click')
+    await flushPromises()
+    await root.get('[aria-label="配对地区"]').setValue('3')
+    await root.get('[aria-label="配对线路"]').setValue('5')
     const input = root.get('input[autocomplete="one-time-code"]')
     await input.setValue('001234')
     await input.element.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flushPromises()
-    expect(api.pairHost).toHaveBeenCalledWith('001234')
+    expect(api.pairHost).toHaveBeenCalledWith('001234', { areaId: 3, lineId: 5, nodeId: 0 })
     expect(api.hostPairing).toHaveBeenCalledWith(8)
     expect(root.get('tbody tr').text()).toContain('R620')
     expect(root.get('tbody tr').text()).toContain('在线')

@@ -8,9 +8,93 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"openqz/internal/hostcontrol"
 	"openqz/internal/legacyqz"
 	"openqz/internal/master"
 )
+
+// A disabled host channel must not turn a bound line back into a legacy line.
+func (s *Store) BillingHosts(ctx context.Context) ([]hostcontrol.Host, error) {
+	if !s.db.Migrator().HasTable(&managedHost{}) {
+		return nil, nil
+	}
+	return (&HostControl{db: s.db}).Hosts(ctx)
+}
+
+func (s *Store) BillingLoads(ctx context.Context) (map[string]int64, map[int64]int64, error) {
+	// Count pending creates and existing legacy guests on a dual-control node.
+	var rows []struct {
+		NodeID           string
+		ControllerHostID int64
+		Total            int64
+	}
+	err := s.db.WithContext(ctx).Model(&instanceRow{}).Select("node_id, controller_host_id, COUNT(*) AS total").Group("node_id, controller_host_id").Scan(&rows).Error
+	legacy, managed := map[string]int64{}, map[int64]int64{}
+	for _, r := range rows {
+		if r.ControllerHostID > 0 {
+			managed[r.ControllerHostID] += r.Total
+		} else {
+			legacy[r.NodeID] += r.Total
+		}
+	}
+	return legacy, managed, err
+}
+
+// Prefer the earliest published ID when Hyper-V and PVE copies converge.
+// Keep both older keys resolvable for cached reset_os requests.
+func (s *Store) BillingTemplateID(ctx context.Context, key string, former []string) (string, error) {
+	const kind = "lightboat-template"
+	var row identityAliasRow
+	db := s.db.WithContext(ctx)
+	err := db.Where("kind = ? AND legacy = ?", kind, key).Take(&row).Error
+	if err == nil {
+		return strconv.FormatInt(row.ID, 10), nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+	// Pin the logical key even when adopting a previous physical filename.
+	// After a rename, that filename (including its original case) may be gone.
+	var id int64
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := lockBusinessCounter(tx); err != nil {
+			return err
+		}
+		var aliases []identityAliasRow
+		if err := tx.Where("kind = ? AND legacy IN ?", kind, append(former, key)).Order("id").Find(&aliases).Error; err != nil {
+			return err
+		}
+		for _, a := range aliases {
+			if a.Legacy == key {
+				id = a.ID
+				return nil
+			}
+		}
+		if len(aliases) > 0 {
+			id = aliases[0].ID
+		} else {
+			value, err := reserveBusinessIDs(tx, 1)
+			if err != nil {
+				return err
+			}
+			id = value
+		}
+		return tx.Create(&identityAliasRow{Kind: kind, Legacy: key, ID: id}).Error
+	})
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(id, 10), nil
+}
+
+func (s *Store) BillingTemplateKey(ctx context.Context, id string) (string, error) {
+	var r identityAliasRow
+	err := s.db.WithContext(ctx).Where("kind = ? AND id = ?", "lightboat-template", id).Take(&r).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	return r.Legacy, err
+}
 
 func (s *Store) SearchBillingInstances(ctx context.Context, tag string, limit, offset int) ([]master.Instance, error) {
 	db := s.db.WithContext(ctx)

@@ -36,15 +36,16 @@ var (
 )
 
 type Enrollment struct {
-	ID        int64
-	Code      *string
-	Token     string
-	PublicKey string
-	Name      string
-	Platform  string
-	ExpiresAt time.Time
-	ClaimedAt *time.Time
-	HostID    int64
+	ID                     int64
+	Code                   *string
+	Token                  string
+	PublicKey              string
+	Name                   string
+	Platform               string
+	ExpiresAt              time.Time
+	ClaimedAt              *time.Time
+	HostID                 int64
+	AreaID, LineID, NodeID int64
 }
 
 type Host struct {
@@ -64,7 +65,7 @@ type Host struct {
 
 type Repository interface {
 	CreateEnrollment(context.Context, Enrollment, time.Time) (Enrollment, error)
-	ClaimEnrollment(context.Context, string, time.Time) (Enrollment, error)
+	ClaimEnrollment(context.Context, string, time.Time, int64, int64, int64) (Enrollment, error)
 	Enrollment(context.Context, string, time.Time) (Enrollment, error)
 	EnrollmentStatus(context.Context, int64, time.Time) (Enrollment, error)
 	Activate(context.Context, Enrollment, Host, time.Time) (Host, error)
@@ -190,6 +191,9 @@ func (s *Service) Offer(ctx context.Context, source string, input hostwire.Offer
 }
 
 func (s *Service) Claim(ctx context.Context, actor, code string) (hostwire.Claim, error) {
+	return s.ClaimAt(ctx, actor, code, 0, 0, 0)
+}
+func (s *Service) ClaimAt(ctx context.Context, actor, code string, area, line, node int64) (hostwire.Claim, error) {
 	now := s.now().UTC()
 	if !s.allow("claims", 50, now) || !s.allow("claim:"+actor, 10, now) {
 		return hostwire.Claim{}, ErrLimit
@@ -197,7 +201,15 @@ func (s *Service) Claim(ctx context.Context, actor, code string) (hostwire.Claim
 	if len(code) != 6 || strings.IndexFunc(code, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 		return hostwire.Claim{}, ErrInvalid
 	}
-	row, err := s.repo.ClaimEnrollment(ctx, s.digest("code", code), now)
+	if area != 0 || line != 0 || node != 0 {
+		if area < 1 || line < 1 || node < 0 {
+			return hostwire.Claim{}, ErrInvalid
+		}
+		if err := s.validateLine(ctx, area, line); err != nil {
+			return hostwire.Claim{}, err
+		}
+	}
+	row, err := s.repo.ClaimEnrollment(ctx, s.digest("code", code), now, area, line, node)
 	if errors.Is(err, ErrMissing) {
 		err = ErrExpired
 	}
@@ -235,8 +247,8 @@ func (s *Service) prove(ctx context.Context, row Enrollment, token, signature st
 	if row.ClaimedAt == nil {
 		return hostwire.Binding{}, ErrPending
 	}
-	area, line := int64(0), int64(0)
-	if row.HostID == 0 {
+	area, line := row.AreaID, row.LineID
+	if row.HostID == 0 && area == 0 && line == 0 {
 		areas, e := s.repo.Catalog(ctx, "areas")
 		if e != nil {
 			return hostwire.Binding{}, e
@@ -248,7 +260,7 @@ func (s *Service) prove(ctx context.Context, row Enrollment, token, signature st
 		area, line = defaults(areas, lines)
 	}
 	host, err := s.repo.Activate(ctx, row, Host{Name: row.Name, Platform: row.Platform, PublicKey: row.PublicKey,
-		Epoch: 1, AreaID: area, LineID: line, BoundAt: now}, now)
+		Epoch: 1, AreaID: area, LineID: line, NodeID: row.NodeID, BoundAt: now}, now)
 	if errors.Is(err, ErrMissing) {
 		return hostwire.Binding{}, ErrAuth
 	}
@@ -302,6 +314,25 @@ func (s *Service) Placement(ctx context.Context, id, area, line, node int64) err
 	if id < 1 || node < 0 || area < 0 || line < 0 || (line != 0 && area == 0) {
 		return ErrInvalid
 	}
+	if err := s.validateLine(ctx, area, line); err != nil {
+		return err
+	}
+	if node != 0 {
+		h, err := s.repo.ActiveHost(ctx, id)
+		if err != nil {
+			return err
+		}
+		platform, lineID, err := s.repo.PlacementNode(ctx, node)
+		if err != nil {
+			return err
+		}
+		if line == 0 || lineID != line || platform != h.Platform {
+			return domain.ErrPlacement
+		}
+	}
+	return s.repo.SavePlacement(ctx, id, area, line, node)
+}
+func (s *Service) validateLine(ctx context.Context, area, line int64) error {
 	for _, p := range []struct {
 		kind string
 		id   int64
@@ -321,20 +352,7 @@ func (s *Service) Placement(ctx context.Context, id, area, line, node int64) err
 			return ErrInvalid
 		}
 	}
-	if node != 0 {
-		h, err := s.repo.ActiveHost(ctx, id)
-		if err != nil {
-			return err
-		}
-		platform, lineID, err := s.repo.PlacementNode(ctx, node)
-		if err != nil {
-			return err
-		}
-		if line == 0 || lineID != line || platform != h.Platform {
-			return domain.ErrPlacement
-		}
-	}
-	return s.repo.SavePlacement(ctx, id, area, line, node)
+	return nil
 }
 
 func disabled(r map[string]any) bool { return r["disabled"] == true }

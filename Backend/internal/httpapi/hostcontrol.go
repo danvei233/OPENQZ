@@ -73,10 +73,13 @@ func (s *Server) controllerRoutes(router *gin.Engine, admin *gin.RouterGroup) {
 	})
 	admin.POST("/managed-hosts/pair", func(c *gin.Context) {
 		var input struct {
-			Code string `json:"code"`
+			Code   string `json:"code"`
+			AreaID int64  `json:"areaId"`
+			LineID int64  `json:"lineId"`
+			NodeID int64  `json:"nodeId"`
 		}
 		if readHostInput(c, &input) {
-			p, err := control.Claim(c.Request.Context(), getPrincipal(c).ID, input.Code)
+			p, err := control.ClaimAt(c.Request.Context(), getPrincipal(c).ID, input.Code, input.AreaID, input.LineID, input.NodeID)
 			hostReply(c, http.StatusAccepted, p, err)
 		}
 	})

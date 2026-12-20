@@ -13,6 +13,35 @@ const addresses = Array.from({ length: 24 }, (_, index) => ({
 }))
 const dialog = { props: ['open'], template: '<section v-if="open"><slot /></section>' }
 
+it('saves billing placement policies and shows a per-node image diagnostic', async () => {
+  const api = {
+    listResources: vi.fn(async (kind: string) => kind === 'lines' ? [{ id: '5', name: '线路 A', areaId: '3' }] : [{ id: '3', name: '地区 A' }]),
+    updateResource: vi.fn(),
+    lineImages: vi.fn(async () => ({ managed: true, nodes: [{ name: 'Host A', nodeId: '6', images: [{ file: 'os-guest.vhdx', systemId: 'debian12', id: 77 }] }], images: [{ id: 77 }] })),
+  }
+  const view = mount(ResourceCatalogPage, {
+    props: { api, active: true, kind: 'lines', permissions: ['resources.write', 'nodes.read'] },
+    global: { stubs: { Dialog: dialog } },
+  })
+  try {
+    await flushPromises()
+    await view.findAll('button').find(b => b.text() === '节点镜像')!.trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('debian12')
+    expect(view.text()).toContain('Host A')
+    await view.findAll('button').find(b => b.text() === '编辑')!.trigger('click')
+    await view.get('[aria-label="调度策略"]').setValue('count')
+    await view.get('[aria-label="控制器选择"]').setValue('managed')
+    await view.get('[aria-label="镜像策略"]').setValue('intersection')
+    await view.get('form.dialog-form').trigger('submit')
+    await flushPromises()
+    expect(api.updateResource).toHaveBeenCalledWith('lines', '5', expect.objectContaining({ schedulePolicy: 'count', controllerPolicy: 'managed', imagePolicy: 'intersection' }))
+  }
+  finally {
+    view.unmount()
+  }
+})
+
 function open(kind = 'nat-ips', canWrite = false) {
   const data = { rows: addresses }
   const api = {

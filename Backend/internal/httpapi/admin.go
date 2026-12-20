@@ -58,7 +58,7 @@ func (s *Server) authorizeAdmin(workspace []workspaceRoute) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if !effective[permission] || (principal.Kind == master.AdminEmbedPrincipal && !effective[adminEmbedPermission]) {
+		if !effective[permission] || (path == "/resources/lines/:id/images" && !effective["nodes.read"]) || (principal.Kind == master.AdminEmbedPrincipal && !effective[adminEmbedPermission]) {
 			apiFailure(c, http.StatusForbidden, "FORBIDDEN", "当前账号没有此操作权限")
 			return
 		}

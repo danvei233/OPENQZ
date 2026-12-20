@@ -86,7 +86,7 @@ func TestAdminEmbeddedInstanceWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hyperv, err := service.AddNode(ctx, master.Node{Name: "hyper-v", Type: "hyperv", URL: "http://localhost", APIKey: "local-key"})
+	hyperv, err := service.AddNode(ctx, master.Node{Name: "hyper-v", Type: "hyperv", URL: "http://localhost:8001", APIKey: "local-key"})
 	if err != nil {
 		t.Fatal(err)
 	}

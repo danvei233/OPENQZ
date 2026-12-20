@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -160,6 +163,51 @@ func (s *Store) DeleteRole(ctx context.Context, id string) error {
 		return tx.Delete(&role).Error
 	}))
 }
+
+// Different controllers can share a public IP, but not a management endpoint.
+// Don't resolve hostnames here: DNS changes must not move resource identities.
+func legacyEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	} else if n, err := strconv.Atoi(port); err == nil {
+		port = strconv.Itoa(n)
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func reserveNodeEndpoint(tx *gorm.DB, node master.Node) error {
+	endpoint := legacyEndpoint(node.URL)
+	if endpoint == "" {
+		return nil
+	}
+	if err := lockBusinessCounter(tx); err != nil {
+		return err
+	}
+	var others []nodeRow
+	if err := tx.Select("id", "url").Where("id <> ?", node.ID).Find(&others).Error; err != nil {
+		return err
+	}
+	for _, other := range others {
+		if legacyEndpoint(other.URL) == endpoint {
+			return fmt.Errorf("%w: 此轻舟管理地址已由资源节点 #%s 使用，请勿重复添加", master.ErrConflict, other.ID)
+		}
+	}
+	return nil
+}
+
 func (s *Store) UpdateNode(ctx context.Context, node master.Node) error {
 	options, err := mapJSON(node.Options)
 	if err != nil {
@@ -174,6 +222,9 @@ func (s *Store) UpdateNode(ctx context.Context, node master.Node) error {
 		values["secret"] = secret
 	}
 	return translate(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := reserveNodeEndpoint(tx, node); err != nil {
+			return err
+		}
 		var previous nodeRow
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "options_json").First(&previous, "id = ?", node.ID).Error; err != nil {
 			return err

@@ -9,6 +9,7 @@ import { DEFAULT_PAGE_SIZE, PAGE_SIZES } from '@/constants/app'
 
 import CatalogTools from '../components/CatalogTools.vue'
 import Feedback from '../components/Feedback.vue'
+import LineImageDialog from '../components/LineImageDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
@@ -80,7 +81,8 @@ const editingId = ref('')
 const deleting = ref(false)
 const deleteTargets = ref([])
 const deleteError = ref('')
-const defaults = () => ({ natCidr: '', natGateway: '', name: '', remark: '', disabled: false, areaId: '', snapshotNum: 1, backupNum: 1, portNum: 2, domainNum: 1, reinstallNum: 5, imageIds: [], ip: '', endIp: '', batch: false, netmask: '', gateway: '', poolId: '' })
+const inspectLine = ref(null)
+const defaults = () => ({ controllerPolicy: 'auto', schedulePolicy: 'resources', imagePolicy: 'union', natCidr: '', natGateway: '', name: '', remark: '', disabled: false, areaId: '', snapshotNum: 1, backupNum: 1, portNum: 2, domainNum: 1, reinstallNum: 5, imageIds: [], ip: '', endIp: '', batch: false, netmask: '', gateway: '', poolId: '' })
 const form = reactive(defaults())
 const lineNumbers = [
   { key: 'snapshotNum', label: '快照数量' },
@@ -178,7 +180,7 @@ function body() {
   if (props.kind === 'areas' || props.kind === 'ip-pools')
     return { name: form.name.trim(), remark: form.remark, ...(supportsState.value ? { disabled: form.disabled } : {}) }
   if (props.kind === 'lines')
-    return { name: form.name.trim(), remark: form.remark, disabled: form.disabled, ...(form.natCidr || form.natGateway || rows.value.some(r => r.id === editingId.value && r.natCidr) ? { natCidr: form.natCidr.trim(), natGateway: form.natGateway.trim() } : {}), areaId: businessId(form.areaId), ...Object.fromEntries(lineNumbers.map(({ key }) => [key, Number(form[key])])), imageIds: form.imageIds.map(businessId).filter(Boolean) }
+    return { controllerPolicy: form.controllerPolicy, schedulePolicy: form.schedulePolicy, imagePolicy: form.imagePolicy, name: form.name.trim(), remark: form.remark, disabled: form.disabled, ...(form.natCidr || form.natGateway || rows.value.some(r => r.id === editingId.value && r.natCidr) ? { natCidr: form.natCidr.trim(), natGateway: form.natGateway.trim() } : {}), areaId: businessId(form.areaId), ...Object.fromEntries(lineNumbers.map(({ key }) => [key, Number(form[key])])), imageIds: form.imageIds.map(businessId).filter(Boolean) }
   return { ip: form.ip.trim(), netmask: form.netmask.trim(), gateway: form.gateway.trim(), remark: form.remark, ...(props.kind !== 'nat-ips' ? { poolId: businessId(form.poolId) } : {}) }
 }
 async function save() {
@@ -340,6 +342,9 @@ function selectPage(checked) {
             </template>
             <TableCell v-if="kind === 'lines'">
               {{ row.areaName || areaNames.get(businessId(row.areaId)) || '—' }}
+              <Button v-if="permissions.includes('nodes.read')" class="ml-2" size="sm" variant="outline" @click="inspectLine = row">
+                节点镜像
+              </Button>
             </TableCell>
             <TableCell v-if="!ipKind">
               {{ row.remark || '—' }}
@@ -388,6 +393,7 @@ function selectPage(checked) {
       </div>
     </nav>
   </section>
+  <LineImageDialog v-if="kind === 'lines' && inspectLine" :api="api" :line="inspectLine" @close="inspectLine = null" />
   <Dialog v-if="canWrite" v-model:open="open" :title="`${editingId ? '编辑' : '新增'}${info.name}`" :busy="saving" wide>
     <form class="dialog-form" @submit.prevent="save">
       <label v-if="!ipKind" class="field">{{ info.name }}名称<Input v-model="form.name" required maxlength="120" /></label>
@@ -398,6 +404,19 @@ function selectPage(checked) {
           <label class="field">NAT 网关<Input v-model="form.natGateway" placeholder="使用库存网关或新网段首个可用地址" /></label>
           <label v-for="field in lineNumbers" :key="field.key" class="field">{{ field.label }}<Input v-model.number="form[field.key]" type="number" min="0" step="1" required /></label>
         </div>
+        <fieldset class="grid gap-3 rounded-lg border p-4">
+          <legend class="px-1 text-sm font-semibold">
+            财务 API · 新开通
+          </legend>
+          <div class="form-grid">
+            <label class="field">调度策略<NativeSelect v-model="form.schedulePolicy" aria-label="调度策略"><option value="resources">资源充足优先</option><option value="count">实例数最少优先</option></NativeSelect></label>
+            <label class="field">控制器选择<NativeSelect v-model="form.controllerPolicy" aria-label="控制器选择"><option value="auto">自动 · 双控优先新被控</option><option value="managed">仅新被控</option><option value="legacy">仅轻舟</option></NativeSelect></label>
+            <label class="field">镜像策略<NativeSelect v-model="form.imagePolicy" aria-label="镜像策略"><option value="union">并集 · 任一节点可用</option><option value="intersection">交集 · 所有节点可用</option></NativeSelect></label>
+          </div>
+          <p class="hint">
+            {{ form.controllerPolicy === 'auto' ? '已绑定新被控的线路只用新被控。' : '' }}重装以当前节点支持的镜像为准，不改变存量机器归属。
+          </p>
+        </fieldset>
         <fieldset class="resource-images">
           <legend>轻舟可用镜像（新控制器使用宿主机模板）</legend><div v-if="!images.length" class="hint">
             暂无镜像

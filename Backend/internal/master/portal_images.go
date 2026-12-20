@@ -9,6 +9,7 @@ import (
 )
 
 type PortalImage struct {
+	SystemID string `json:"systemId,omitempty"`
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	FileName string `json:"fileName"`

@@ -52,7 +52,9 @@ func TestNodeMonitoring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hyperv, err := service.AddNode(ctx, master.Node{Name: "hyperv", Type: "hyperv", URL: nodeServer.URL, APIKey: "node-secret"})
+	hypervServer := httptest.NewServer(nodeServer.Config.Handler)
+	defer hypervServer.Close()
+	hyperv, err := service.AddNode(ctx, master.Node{Name: "hyperv", Type: "hyperv", URL: hypervServer.URL, APIKey: "node-secret"})
 	if err != nil {
 		t.Fatal(err)
 	}

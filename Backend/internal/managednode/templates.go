@@ -31,8 +31,12 @@ func hostTemplates(items []mediaItem, platform string) []master.PortalImage {
 		if m.GuestOS != "linux" && m.GuestOS != "windows" {
 			continue
 		}
-		name, osType, family := master.ManagedImageDetails(m.Name, m.GuestOS)
-		out = append(out, master.PortalImage{ID: "media-" + strconv.FormatInt(m.ID, 10), Name: name, FileName: m.Name, OSType: osType, Family: family})
+		label := m.Name
+		if m.SystemID != "" {
+			label = m.SystemID
+		}
+		name, osType, family := master.ManagedImageDetails(label, m.GuestOS)
+		out = append(out, master.PortalImage{ID: "media-" + strconv.FormatInt(m.ID, 10), SystemID: m.SystemID, Name: name, FileName: m.Name, OSType: osType, Family: family})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

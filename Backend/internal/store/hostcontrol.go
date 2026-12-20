@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"openqz/internal/master"
 	"strconv"
 	"time"
 
@@ -13,15 +15,16 @@ import (
 )
 
 type hostEnrollment struct {
-	ID        int64     `gorm:"primaryKey"`
-	Code      *string   `gorm:"size:64;uniqueIndex"`
-	Token     string    `gorm:"size:64;uniqueIndex;not null"`
-	PublicKey string    `gorm:"size:43;index;not null"`
-	Name      string    `gorm:"size:100;not null"`
-	Platform  string    `gorm:"size:16;not null"`
-	ExpiresAt time.Time `gorm:"index;not null"`
-	ClaimedAt *time.Time
-	HostID    int64
+	ID                     int64     `gorm:"primaryKey"`
+	Code                   *string   `gorm:"size:64;uniqueIndex"`
+	Token                  string    `gorm:"size:64;uniqueIndex;not null"`
+	PublicKey              string    `gorm:"size:43;index;not null"`
+	Name                   string    `gorm:"size:100;not null"`
+	Platform               string    `gorm:"size:16;not null"`
+	ExpiresAt              time.Time `gorm:"index;not null"`
+	ClaimedAt              *time.Time
+	HostID                 int64
+	AreaID, LineID, NodeID int64
 }
 
 type managedHost struct {
@@ -93,14 +96,19 @@ func (s *HostControl) CreateEnrollment(ctx context.Context, data hostcontrol.Enr
 	return hostcontrol.Enrollment(r), err
 }
 
-func (s *HostControl) ClaimEnrollment(ctx context.Context, code string, now time.Time) (hostcontrol.Enrollment, error) {
+func (s *HostControl) ClaimEnrollment(ctx context.Context, code string, now time.Time, area, line, node int64) (hostcontrol.Enrollment, error) {
 	var r hostEnrollment
 	db := s.db.WithContext(ctx)
-	if err := db.Select("id").Where("code = ? AND expires_at > ?", code, now).Take(&r).Error; err != nil {
+	if err := db.Select("id", "platform").Where("code = ? AND expires_at > ?", code, now).Take(&r).Error; err != nil {
 		return hostcontrol.Enrollment{}, hostControlError(err)
 	}
+	if node > 0 {
+		if err := availablePlacement(db, 0, node, line, r.Platform); err != nil {
+			return hostcontrol.Enrollment{}, err
+		}
+	}
 	res := db.Model(&hostEnrollment{}).Where("id = ? AND code = ? AND expires_at > ? AND claimed_at IS NULL", r.ID, code, now).
-		Updates(map[string]any{"code": nil, "claimed_at": now})
+		Updates(map[string]any{"code": nil, "claimed_at": now, "area_id": area, "line_id": line, "node_id": node})
 	if res.Error != nil {
 		return hostcontrol.Enrollment{}, res.Error
 	}
@@ -141,7 +149,15 @@ func (s *HostControl) Activate(ctx context.Context, e hostcontrol.Enrollment, h 
 			return err
 		}
 		if pairing.HostID == 0 {
-			r = managedHost{Name: h.Name, Platform: h.Platform, PublicKey: h.PublicKey, Epoch: h.Epoch, AreaID: h.AreaID, LineID: h.LineID, BoundAt: h.BoundAt}
+			if h.NodeID > 0 {
+				if err := lockBusinessCounter(tx); err != nil {
+					return err
+				}
+				if err := availablePlacement(tx, 0, h.NodeID, h.LineID, h.Platform); err != nil {
+					return err
+				}
+			}
+			r = managedHost{NodeID: h.NodeID, Name: h.Name, Platform: h.Platform, PublicKey: h.PublicKey, Epoch: h.Epoch, AreaID: h.AreaID, LineID: h.LineID, BoundAt: h.BoundAt}
 			res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&r)
 			if res.Error != nil {
 				return res.Error
@@ -201,7 +217,41 @@ func (s *HostControl) PlacementNode(ctx context.Context, id int64) (string, int6
 	return n.Type, line, nil
 }
 func (s *HostControl) SavePlacement(ctx context.Context, id, area, line, node int64) error {
-	return s.updateHost(ctx, id, map[string]any{"area_id": area, "line_id": line, "node_id": node})
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockBusinessCounter(tx); err != nil {
+			return err
+		}
+		repo := &HostControl{db: tx, store: s.store}
+		host, err := repo.ActiveHost(ctx, id)
+		if err != nil {
+			return err
+		}
+		if node > 0 {
+			if err := availablePlacement(tx, id, node, line, host.Platform); err != nil {
+				return err
+			}
+		}
+		return repo.updateHost(ctx, id, map[string]any{"area_id": area, "line_id": line, "node_id": node})
+	})
+}
+
+// Call under the allocation lock at activation and on every placement change.
+func availablePlacement(tx *gorm.DB, id, node, line int64, platform string) error {
+	var n nodeRow
+	if err := tx.Where("id = ?", node).Take(&n).Error; err != nil {
+		return hostControlError(err)
+	}
+	if n.Type != platform || addressField(decode(n.OptionsJSON), "line_id") != strconv.FormatInt(line, 10) {
+		return fmt.Errorf("%w: 请选择同一线路且虚拟化平台匹配的资源节点", master.ErrConflict)
+	}
+	var used int64
+	if err := tx.Model(&managedHost{}).Where("node_id = ? AND id <> ? AND revoked_at IS NULL", node, id).Count(&used).Error; err != nil {
+		return err
+	}
+	if used > 0 {
+		return fmt.Errorf("%w: 此资源节点已绑定新控制器，请先解除原绑定", master.ErrConflict)
+	}
+	return nil
 }
 
 func (s *HostControl) SaveDisplayName(ctx context.Context, id int64, name string) error {

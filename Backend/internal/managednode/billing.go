@@ -2,9 +2,44 @@ package managednode
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	hostwire "openqz/host-protocol"
 	"openqz/internal/master"
+	"time"
 )
+
+// BillingHeadroom estimates how many requests of this size fit the latest probe.
+// An absent or stale probe is unknown, not a measurement of zero capacity.
+func (c *Client) BillingHeadroom(ctx context.Context, host int64, cpu, memoryMB int) (float64, bool) {
+	hub, ok := c.Hub.(interface {
+		Sample(context.Context, int64, bool) (*hostwire.Sample, error)
+	})
+	if !ok {
+		return 0, false
+	}
+	s, err := hub.Sample(ctx, host, false)
+	if err != nil || s == nil || s.HostError != "" || time.Since(s.At) > 2*time.Minute {
+		return 0, false
+	}
+	var p struct {
+		Memory     uint64
+		FreeMemory *uint64
+		CPUUse     *float64
+		LogicalCPU int
+	}
+	if json.Unmarshal(s.Host, &p) != nil || p.FreeMemory == nil || p.Memory == 0 || *p.FreeMemory > p.Memory {
+		return 0, false
+	}
+	ram := float64(*p.FreeMemory) / float64(int64(memoryMB)<<20)
+	if ram < 1 {
+		return -1, true
+	}
+	if p.CPUUse == nil || p.LogicalCPU <= 0 {
+		return ram, true
+	}
+	return min(ram, max(0, 1-*p.CPUUse/100)*float64(p.LogicalCPU)/float64(cpu)), true
+}
 
 // BillingPlacement uses the same provisionable system pools as the admin UI.
 func (c *Client) BillingPlacement(ctx context.Context, host int64, mode string) (int64, int64, string, error) {

@@ -565,10 +565,10 @@ func (c *Client) PortalOperation(ctx context.Context, node master.Node, instance
 }
 
 type mediaItem struct {
-	ID                       int64 `json:"id"`
-	Ref, Kind, Name, GuestOS string
-	Generation               int
-	VirtualSize              uint64
+	ID                                 int64 `json:"id"`
+	Ref, Kind, Name, GuestOS, SystemID string
+	Generation                         int
+	VirtualSize                        uint64
 }
 
 func (c *Client) media(ctx context.Context, hostID int64, refresh bool) ([]mediaItem, error) {

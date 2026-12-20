@@ -324,7 +324,12 @@ func (s *Store) AddNode(ctx context.Context, n master.Node) error {
 	if e != nil {
 		return e
 	}
-	return translate(s.db.WithContext(ctx).Create(&nodeRow{ID: n.ID, Name: n.Name, Type: n.Type, URL: n.URL, Secret: secret, OptionsJSON: opts}).Error)
+	return translate(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := reserveNodeEndpoint(tx, n); err != nil {
+			return err
+		}
+		return tx.Create(&nodeRow{ID: n.ID, Name: n.Name, Type: n.Type, URL: n.URL, Secret: secret, OptionsJSON: opts}).Error
+	}))
 }
 func (s *Store) Nodes(ctx context.Context) ([]master.Node, error) {
 	var rows []struct {
@@ -606,6 +611,15 @@ func (s *Store) begin(ctx context.Context, i *master.Instance, t master.Task, cr
 				if err != nil {
 					return err
 				}
+			}
+			// The business sequence normally prevents reuse. Fail closed if a
+			// counter is manually rewound while old billing references still exist.
+			var retired int64
+			if err := tx.Model(&identityAliasRow{}).Where("kind = ? AND legacy = ?", "retired-instance", i.ID).Count(&retired).Error; err != nil {
+				return err
+			}
+			if retired != 0 {
+				return fmt.Errorf("%w: 此实例编号已永久停用，请核对主控编号计数器", master.ErrConflict)
 			}
 			if e := reserveInstanceIPs(tx, *i, t, selected); e != nil {
 				return e
@@ -940,6 +954,9 @@ func (s *Store) Finish(ctx context.Context, t master.Task, result, instState, ms
 				if err := tx.Model(&resourceRow{}).Where("id = ?", resource.ID).Update("data_json", string(encoded)).Error; err != nil {
 					return err
 				}
+			}
+			if err := tx.Create(&identityAliasRow{Kind: "retired-instance", Legacy: t.InstanceID}).Error; err != nil {
+				return err
 			}
 			return changed(tx.Where("id = ? AND busy_task = ?", t.InstanceID, t.ID).Delete(&instanceRow{}), master.ErrConflict)
 		}

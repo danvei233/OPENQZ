@@ -11,6 +11,9 @@ func TestMediaCatalogRegistersStableVHDXIDs(t *testing.T) {
 	config, ledger := fixture(t)
 	root := t.TempDir()
 	path := filepath.Join(root, "template.vhdx")
+	if err := os.WriteFile(path+".meta.json", []byte(`{"systemId":"debian12-custom","generation":2,"guestOs":"linux"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte("test image"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +24,7 @@ func TestMediaCatalogRegistersStableVHDXIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Items) != 1 || first.Items[0].Kind != "image" || first.Items[0].ID <= 0 {
+	if len(first.Items) != 1 || first.Items[0].Kind != "image" || first.Items[0].ID <= 0 || first.Items[0].SystemID != "debian12-custom" {
 		t.Fatalf("VHDX template was not registered: %#v", first.Items)
 	}
 	second, err := service.catalog(true)

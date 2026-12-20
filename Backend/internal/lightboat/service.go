@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"openqz/internal/hostcontrol"
@@ -15,16 +16,22 @@ import (
 )
 
 type Repository interface {
+	Resource(context.Context, string, string) (map[string]any, error)
+	Node(context.Context, string) (master.Node, error)
+	BillingHosts(context.Context) ([]hostcontrol.Host, error)
+	BillingLoads(context.Context) (map[string]int64, map[int64]int64, error)
+	BillingTemplateKey(context.Context, string) (string, error)
 	LightboatDigest(context.Context) (string, bool, error)
 	SaveLightboatDigest(context.Context, string) error
 	LightboatIDs(context.Context) (map[string]map[string]string, error)
-	NamedBusinessID(context.Context, string, string) (string, error)
+	BillingTemplateID(context.Context, string, []string) (string, error)
 	SearchBillingInstances(context.Context, string, int, int) ([]master.Instance, error)
 }
 type Hosts interface {
 	Hosts(context.Context) ([]hostcontrol.Host, error)
 }
 type Placement interface {
+	BillingHeadroom(context.Context, int64, int, int) (float64, bool)
 	BillingPlacement(context.Context, int64, string) (int64, int64, string, error)
 }
 type Service struct {
@@ -33,6 +40,8 @@ type Service struct {
 	hosts     Hosts
 	placement Placement
 	ids       map[string]numbers
+	// Serialize selection through reservation for concurrent orders on the same line.
+	orders [64]sync.Mutex
 }
 
 // Reserve the old range including deleted records. A fresh installation uses

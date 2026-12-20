@@ -46,7 +46,10 @@ func TestManagedHostPairingAndLiveProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line, err := s.SaveResource(ctx, "lines", "", map[string]any{"name": "Line A", "areaId": area["id"]}, true)
+	if _, err = s.SaveResource(ctx, "lines", "", map[string]any{"name": "First line", "areaId": area["id"], "sort": 1}, true); err != nil {
+		t.Fatal(err)
+	}
+	line, err := s.SaveResource(ctx, "lines", "", map[string]any{"name": "Line A", "areaId": area["id"], "sort": 2}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +134,7 @@ func TestManagedHostPairingAndLiveProbe(t *testing.T) {
 	results := make(chan int, 2)
 	for range 2 {
 		wg.Go(func() {
-			status, _, _ := request("POST", base+"/pair", bearer, map[string]string{"code": p.Code})
+			status, _, _ := request("POST", base+"/pair", bearer, map[string]any{"code": p.Code, "areaId": json.Number(fmt.Sprint(area["id"])), "lineId": json.Number(fmt.Sprint(line["id"]))})
 			results <- status
 		})
 	}
