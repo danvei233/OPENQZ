@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -61,6 +62,12 @@ func (s *Service) ManageRecoveryPoint(ctx context.Context, p Principal, instance
 		if err != nil {
 			return Task{}, err
 		}
+		if point.State == "failed" && kind == "backup" && action == "remove" {
+			// A failed export has no trusted storage handle. Discard only its local record.
+			op.RecoveryPointID, op.RecoveryPointName = point.ID, point.Name
+			op.DiscardFailedBackup = true
+			return s.dispatch(ctx, p, node, instance, op, false)
+		}
 		if point.State != "ready" {
 			return Task{}, fmt.Errorf("%w: 恢复点 %s 当前状态为%s，请待操作完成后重试", ErrConflict, point.ID, point.State)
 		}
@@ -79,6 +86,23 @@ func (s *Service) ManageRecoveryPoint(ctx context.Context, p Principal, instance
 				maps.Copy(options, node.Options)
 				node.Options = options
 				node.Options["backup_path"] = point.SourcePath
+			}
+		}
+		if action == "restore" && kind == "snapshot" {
+			host, _, e := ControllerIDs(node, instance)
+			if e != nil {
+				return Task{}, e
+			}
+			if host > 0 {
+				probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+				observed, e := s.node.Execute(probe, node, instance, Operation{Action: "state"})
+				cancel()
+				if e != nil || observed.Pending {
+					return Task{}, fmt.Errorf("%w: 无法确认云主机关机状态，请稍后再试", ErrConflict)
+				}
+				if observed.State != "stopped" {
+					return Task{}, fmt.Errorf("%w: 恢复快照前请先关闭云主机，待关机完成后再提交", ErrConflict)
+				}
 			}
 		}
 		op.RecoveryPointID, op.RecoveryPointName = point.ID, point.Name

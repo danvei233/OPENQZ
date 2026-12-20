@@ -15,6 +15,16 @@ import (
 // ExecuteManagedProvision resumes each stage through its stable host task key.
 func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, instance master.Instance, op master.Operation) (master.NodeResult, error) {
 	switch op.Action {
+	case "update":
+		h, vm, e := master.ControllerIDs(node, instance)
+		if e != nil || op.UpdatePlan == nil || h <= 0 || vm <= 0 || op.UpdatePlan.HostID != h || op.UpdatePlan.InstanceID != vm {
+			return master.NodeResult{}, failure("调配任务与当前控制器绑定不符，已停止下发")
+		}
+		result, err := c.applyUpdate(ctx, instance, op, op.UpdatePlan, true)
+		if result.Pending {
+			return result, err
+		}
+		return c.confirmUpdate(ctx, instance, op, result, err)
 	case "recreate":
 		op.OS, op.OSType = instance.OS, instance.OSType
 		if node.Type == "hyperv" && instance.ControllerVMID != "" && instance.Network["_qz_hyperv_origin"] == instance.ControllerVMID && !master.ManagedTemplate(node.Type, op.OS) {
@@ -249,7 +259,7 @@ func (c *Client) createManaged(ctx context.Context, node master.Node, i master.I
 		return master.NodeResult{}, failure("开通结果与实例标识或电源状态不一致")
 	}
 	if nic := managedNIC(i); configured && nic > 0 && !vm.hasBandwidth(nic, bps) {
-		if err := c.setBandwidth(ctx, hostID, instanceID, nic, op.TaskID, bps); err != nil {
+		if err := c.setBandwidth(ctx, hostID, instanceID, nic, op.TaskID, bps, false); err != nil {
 			return master.NodeResult{}, provisionStageError("network.enabled", err, true)
 		}
 	}

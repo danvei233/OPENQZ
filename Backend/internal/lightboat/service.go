@@ -16,6 +16,7 @@ import (
 )
 
 type Repository interface {
+	LightboatTask(ctx context.Context, id, key string) (TaskRecord, error)
 	Resource(context.Context, string, string) (map[string]any, error)
 	Node(context.Context, string) (master.Node, error)
 	BillingHosts(context.Context) ([]hostcontrol.Host, error)
@@ -147,7 +148,7 @@ func (s *Service) Instance(ctx context.Context, f url.Values) (master.Instance, 
 	}
 	return s.core.InstanceSnapshot(ctx, admin, key)
 }
-func (s *Service) Execute(ctx context.Context, action string, f url.Values) (any, error) {
+func (s *Service) execute(ctx context.Context, action string, f url.Values) (any, error) {
 	switch action {
 	case "line", "product", "mirror_image":
 		return s.catalog(ctx, action, f)
@@ -213,11 +214,12 @@ func task(t master.Task, err error) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	receipt := row{"task_id": number(t.ID), "state": t.State}
 	switch t.State {
 	case "pending", "succeeded", "running":
-		return row{"task_id": number(t.ID), "state": t.State}, nil
+		return receipt, nil
 	default:
-		return nil, fmt.Errorf("%w: 任务 %s 未确认成功，请查看任务中心：%s", master.ErrConflict, t.ID, t.Message)
+		return receipt, fmt.Errorf("%w: 任务 %s 未确认成功，请查看任务中心：%s", master.ErrConflict, t.ID, t.Message)
 	}
 }
 func (s *Service) list(ctx context.Context, f url.Values) (any, error) {

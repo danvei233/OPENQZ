@@ -70,9 +70,45 @@ func TestLightboatManagedProvision(t *testing.T) {
 	f.Set("cpu", "2")
 	f.Set("port_num", "4")
 	f.Set("expire_time", time.Now().AddDate(0, 1, 0).Format(time.DateTime))
-	data, e := svc.Execute(ctx, "create_host", f)
-	if e != nil {
-		t.Fatal(e)
+	f.Set("request_id", "order-abc-001")
+	type submission struct {
+		data any
+		err  error
+	}
+	replies := make(chan submission, 4)
+	for range cap(replies) {
+		go func() { data, e := svc.Execute(ctx, "create_host", f); replies <- submission{data, e} }()
+	}
+	first := <-replies
+	if first.err != nil {
+		t.Fatal(first.err)
+	}
+	data := first.data
+	receipt := data.(map[string]any)
+	for n := 1; n < cap(replies); n++ {
+		reply := <-replies
+		if reply.err != nil || reply.data.(map[string]any)["task_id"] != receipt["task_id"] {
+			t.Fatalf("concurrent retry: %v, %v", reply.data, reply.err)
+		}
+	}
+	byRequest, err := svc.Execute(ctx, "task_info", url.Values{"request_id": {"order-abc-001"}})
+	if err != nil || byRequest.(map[string]any)["task_id"] != receipt["task_id"] {
+		t.Fatalf("lost reply lookup: %v %v", byRequest, err)
+	}
+	if receipt["state"] != "pending" || receipt["task_id"] == nil {
+		t.Fatalf("no task receipt: %v", receipt)
+	}
+	restarted, err := lightboat.New(ctx, master.New(db, client), db, hosts, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := restarted.Execute(ctx, "create_host", f)
+	if err != nil || repeated.(map[string]any)["task_id"] != receipt["task_id"] || repeated.(map[string]any)["host_id"] != receipt["host_id"] {
+		t.Fatalf("duplicate create: %v %v", repeated, err)
+	}
+	f.Set("cpu", "3")
+	if _, err := restarted.Execute(ctx, "create_host", f); err == nil {
+		t.Fatal("request_id reused for another order")
 	}
 	i, e := svc.Instance(ctx, url.Values{"host_id": {fmt.Sprint(data.(map[string]any)["host_id"])}})
 	if e != nil {

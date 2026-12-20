@@ -150,29 +150,55 @@ type SessionRecord struct {
 	ExpiresAt  time.Time
 	ParentHash string
 }
+
+// ManagedUpdatePlan pins host resource IDs before admission, so a retry cannot
+// pick another disk or adapter after a partial change.
+type ManagedDiskGrowth struct {
+	ID   int64
+	Size uint64
+}
+type ManagedUpdatePlan struct {
+	HostID, InstanceID, AttachmentID int64
+	State                            string
+	Resize                           bool
+	Disks                            []ManagedDiskGrowth
+	BPS                              uint64
+}
 type Operation struct {
+	UpdatePlan                           *ManagedUpdatePlan `json:"-"`
 	Action, TaskID, OS, OSType, Password string
+	DiscardFailedBackup                  bool `json:"-"`
 	RecoveryPointID, RecoveryPointName   string
 	CPU, MemoryMB, DiskGB                int
 	PortLimit, DomainLimit               *int
 	FirewallEnabled                      *bool
 	Configuration                        map[string]any
 }
+type ResourceObservation struct {
+	CPU, MemoryMB int
+	DataGB        *int
+	Bandwidth     *int
+	State         string
+}
 type NodeResult struct {
-	Pending bool
-	State   string
+	Observed *ResourceObservation
+	Pending  bool
+	State    string
 }
 type Task struct {
-	ManagedProvision                  bool      `json:"-"`
-	ReleaseReinstallQuota             bool      `json:"-"`
-	ID                                string    `json:"id"`
-	CallbackKey                       string    `json:"-"`
-	InstanceID                        string    `json:"instanceId"`
-	Action                            string    `json:"action"`
-	State                             string    `json:"state"`
-	Message                           string    `json:"message"`
-	CreatedAt                         time.Time `json:"createdAt"`
-	UpdatedAt                         time.Time `json:"updatedAt"`
+	Observed                          *ResourceObservation `json:"-"`
+	UpdatePlan                        *ManagedUpdatePlan   `json:"-"`
+	ManagedProvision                  bool                 `json:"-"`
+	ReleaseReinstallQuota             bool                 `json:"-"`
+	DiscardFailedBackup               bool                 `json:"-"`
+	ID                                string               `json:"id"`
+	CallbackKey                       string               `json:"-"`
+	InstanceID                        string               `json:"instanceId"`
+	Action                            string               `json:"action"`
+	State                             string               `json:"state"`
+	Message                           string               `json:"message"`
+	CreatedAt                         time.Time            `json:"createdAt"`
+	UpdatedAt                         time.Time            `json:"updatedAt"`
 	PreviousState, NextOS, NextOSType string
 	RecoveryPointID                   string         `json:"recoveryPointId,omitempty"`
 	RecoveryPointName                 string         `json:"recoveryPointName,omitempty"`

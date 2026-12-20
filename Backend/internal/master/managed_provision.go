@@ -14,6 +14,7 @@ type managedProvisionRepository interface {
 	PendingManagedProvisionTasks(context.Context, time.Time, int) ([]Task, error)
 	DiagnosticTaskPassword(context.Context, Task) (string, error)
 	UpdateManagedProvisionProgress(context.Context, string, string, time.Time) error
+	MarkManagedTaskStarted(context.Context, string, time.Time) error
 }
 
 // ReconcileManagedProvisions resumes host tasks using their original idempotency keys.
@@ -58,14 +59,21 @@ func (s *Service) reconcileManagedProvisions(ctx context.Context) error {
 			return err
 		}
 		op := Operation{Action: task.Action, TaskID: task.CallbackKey, OS: task.NextOS, OSType: task.NextOSType, Password: password, RecoveryPointID: task.RecoveryPointID, RecoveryPointName: task.RecoveryPointName}
+		if task.Action == "update" {
+			op.CPU, op.MemoryMB, op.DiskGB, op.UpdatePlan = task.NextCPU, task.NextMemoryMB, task.NextDiskGB, task.UpdatePlan
+		}
 		if task.Action == "recreate" {
 			// Use the persisted pre-task state on every retry. The current state
 			// is already "recreating", even if no native VM was ever created.
 			instance.State = task.PreviousState
 			op.OS, op.OSType = instance.OS, instance.OSType
 		}
+		if err := repo.MarkManagedTaskStarted(ctx, task.ID, s.Now().UTC()); err != nil {
+			return err
+		}
 		attempt, cancel := context.WithTimeout(ctx, 35*time.Second)
 		result, opErr := executor.ExecuteManagedProvision(attempt, node, instance, op)
+		task.Observed = result.Observed
 		cancel()
 		if opErr == nil && !result.Pending {
 			state := result.State

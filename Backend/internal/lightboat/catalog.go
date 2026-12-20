@@ -466,9 +466,14 @@ func (s *Service) create(ctx context.Context, f url.Values) (any, error) {
 	i.Configuration = row{"bandwidth": bw, "is_nat": mode == "nat"}
 	pwd := cmp.Or(f.Get("sys_pwd"), "Qz9!"+rand.Text()[:16])
 	t, e := s.core.CreateWithNetworkAllocation(ctx, i, pwd, rand.Text(), master.NetworkAllocation{Mode: mode})
-	if _, e = task(t, e); e != nil {
-		return nil, e
+	receipt, err := task(t, e)
+	if err != nil {
+		if fields, ok := receipt.(row); ok {
+			id := s.ids["instance"].public(t.InstanceID)
+			fields["id"], fields["host_id"], fields["host_name"] = id, id, i.Name
+		}
+		return receipt, err
 	}
 	id := s.ids["instance"].public(t.InstanceID)
-	return row{"host_id": id, "id": id, "host_name": i.Name, "task_id": number(t.ID)}, nil
+	return row{"host_id": id, "id": id, "host_name": i.Name, "task_id": number(t.ID), "state": t.State}, nil
 }

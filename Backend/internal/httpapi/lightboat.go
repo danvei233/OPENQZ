@@ -17,10 +17,10 @@ func (s *Server) lightboatRoutes(r *gin.Engine) {
 		return
 	}
 	for _, base := range []string{"/index.php/api/cloud/", "/api/cloud/"} {
-		for _, a := range strings.Fields("line product mirror_image hostlist security_acl_list nat_acl_list findport") {
+		for _, a := range strings.Fields("task_info line product mirror_image hostlist security_acl_list nat_acl_list findport") {
 			r.GET(base+a, s.lightboatAction(a))
 		}
-		for _, a := range strings.Fields("create_host hostinfo start shutdown reboot reset_os reset_password elastic_update lock unlock renew delete panel vnc_view monitor add_port_host remove_port_host backups_list backups_add backups_del backups_restore snapshot_list snapshot_add snapshot_del snapshot_restore security_acl_add security_acl_del") {
+		for _, a := range strings.Fields("task_info create_host hostinfo start shutdown reboot reset_os reset_password elastic_update lock unlock renew delete panel vnc_view monitor add_port_host remove_port_host backups_list backups_add backups_del backups_restore snapshot_list snapshot_add snapshot_del snapshot_restore security_acl_add security_acl_del") {
 			r.POST(base+a, s.lightboatAction(a))
 		}
 	}
@@ -44,7 +44,7 @@ func (s *Server) lightboatAction(action string) gin.HandlerFunc {
 		}
 		ctx := c.Request.Context()
 		status := 200
-		if c.Request.Method == http.MethodPost && action != "hostinfo" && action != "monitor" && !strings.HasSuffix(action, "_list") {
+		if c.Request.Method == http.MethodPost && action != "task_info" && action != "hostinfo" && action != "monitor" && !strings.HasSuffix(action, "_list") {
 			defer func() {
 				_ = s.service.RecordAuditLog(ctx, master.AuditLog{Actor: "lightboat", Method: c.Request.Method, Path: c.Request.URL.Path, IP: c.ClientIP(), Status: status})
 			}()
@@ -78,7 +78,11 @@ func (s *Server) lightboatAction(action string) gin.HandlerFunc {
 		if err != nil {
 			var msg string
 			status, _, msg = classifyError(err)
-			c.JSON(200, gin.H{"code": 1 - success, "msg": msg})
+			response := gin.H{"code": 1 - success, "msg": msg}
+			if fields, ok := data.(map[string]any); ok && fields["task_id"] != nil {
+				response["data"] = fields
+			}
+			c.JSON(200, response)
 			return
 		}
 		if action == "findport" {

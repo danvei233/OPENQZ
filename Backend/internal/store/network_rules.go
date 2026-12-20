@@ -355,7 +355,9 @@ func (s *Store) BeginNetworkRule(ctx context.Context, instance master.Instance, 
 				return err
 			}
 		}
-		return tx.Create(&taskRow{ID: task.ID, InstanceID: instance.ID, Action: task.Action, State: task.State, PreviousState: task.PreviousState, CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt}).Error
+		row := taskRow{ID: task.ID, InstanceID: instance.ID, Action: task.Action, State: task.State, PreviousState: task.PreviousState, CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt}
+		row.attachBilling(ctx, instance.Name)
+		return tx.Create(&row).Error
 	}))
 }
 func (s *Store) FinishNetworkRule(ctx context.Context, task master.Task, success bool, message string, now time.Time) error {
@@ -386,6 +388,9 @@ func (s *Store) FinishNetworkRule(ctx context.Context, task master.Task, success
 			if err := tx.Model(&rule).Updates(map[string]any{"state": state, "task_id": 0, "message": message, "previous_state": ""}).Error; err != nil {
 				return err
 			}
+		}
+		if err := recordBillingResult(tx, task); err != nil {
+			return err
 		}
 		return changed(tx.Model(&instanceRow{}).Where("id = ? AND busy_task = ?", task.InstanceID, task.ID).Update("busy_task", 0), master.ErrConflict)
 	}))

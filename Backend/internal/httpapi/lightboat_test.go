@@ -35,6 +35,45 @@ func (billingNode) Execute(_ context.Context, _ master.Node, i master.Instance, 
 	}
 	return master.NodeResult{State: state}, nil
 }
+
+func TestLightboatTaskInfo(t *testing.T) {
+	h := billingFixture(t)
+	call := func(method, path, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("apikey", key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	w := call("GET", "/api/cloud/hostlist", billingKey)
+	var hosts struct{ Data []struct{ ID json.Number } }
+	if err := json.Unmarshal(w.Body.Bytes(), &hosts); err != nil || len(hosts.Data) != 1 {
+		t.Fatal(w.Body.String())
+	}
+	id := hosts.Data[0].ID.String()
+	w = call("POST", "/index.php/api/cloud/shutdown?host_id="+id+"&request_id=power1", billingKey)
+	var task struct {
+		Data struct {
+			ID json.Number `json:"task_id"`
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil || task.Data.ID == "" {
+		t.Fatal(w.Body.String())
+	}
+	for _, p := range []string{"/index.php/api/cloud/", "/api/cloud/"} {
+		url := p + "task_info?task_id=" + task.Data.ID.String()
+		if w := call("GET", url, "bad"); w.Code != 401 {
+			t.Fatal(w.Code)
+		}
+		for _, method := range []string{"POST", "GET"} {
+			w := call(method, url, billingKey)
+			b := w.Body.String()
+			if w.Code != 200 || !strings.Contains(b, `"state":"succeeded"`) || !strings.Contains(b, `"action":"shutdown"`) || strings.Contains(b, "sample-") || strings.Contains(b, "password") {
+				t.Fatalf("unsafe or missing task: %s", b)
+			}
+		}
+	}
+}
 func (billingNode) ApplyNetworkRule(context.Context, master.Node, master.Instance, master.NetworkRule, bool) error {
 	return nil
 }

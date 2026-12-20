@@ -981,12 +981,36 @@ func (s *Service) beginDispatch(ctx context.Context, p Principal, n Node, i Inst
 			t.ManagedProvision = hostID > 0
 		}
 	}
+	if op.DiscardFailedBackup && op.Action == "remove_backup" {
+		t.DiscardFailedBackup = true
+		t.ManagedProvision = false
+	}
 	if create || op.Action == "recreate" || op.Action == "reinstall" {
 		t.NextSystemPassword = op.Password
 	}
 	if op.Action == "update" && op.Configuration != nil {
 		t.TargetOptions = n.Options
 		t.NextNetwork = i.Network
+	}
+	if op.Action == "update" {
+		if client, ok := s.node.(interface {
+			managedProvisionExecutor
+			PrepareManagedUpdate(context.Context, int64, int64, Instance, Operation) (*ManagedUpdatePlan, error)
+		}); ok {
+			host, vm, e := ControllerIDs(n, i)
+			if e != nil {
+				return Task{}, e
+			}
+			if host > 0 {
+				probe, cancel := context.WithTimeout(ctx, 6*time.Second)
+				plan, e := client.PrepareManagedUpdate(probe, host, vm, i, op)
+				cancel()
+				if e != nil {
+					return Task{}, fmt.Errorf("%w: %s", ErrConflict, nodeTaskDiagnostic("调配前检查未通过", e))
+				}
+				t.ManagedProvision, t.UpdatePlan = true, plan
+			}
+		}
 	}
 	if op.Action == "create_backup" {
 		t.RecoveryPointSourcePath, _ = n.Options["backup_path"].(string)
@@ -1006,7 +1030,7 @@ func (s *Service) beginDispatch(ctx context.Context, p Principal, n Node, i Inst
 		}
 		i = reserved
 	}
-	if t.ManagedProvision {
+	if t.ManagedProvision || t.DiscardFailedBackup {
 		return s.repo.Task(ctx, t.ID)
 	}
 	if wait > 0 && isPowerAction(op.Action) {

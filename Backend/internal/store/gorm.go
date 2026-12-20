@@ -122,23 +122,30 @@ type settingRow struct {
 	ValueJSON string `gorm:"type:text"`
 }
 type taskRow struct {
-	ID                                string `gorm:"primaryKey;type:bigint"`
-	ManagedProvision                  bool   `gorm:"index;not null;default:false"`
-	CallbackKey                       string `gorm:"size:32;uniqueIndex;default:null"`
-	InstanceID                        string `gorm:"type:bigint;index;not null"`
-	Action                            string `gorm:"size:24"`
-	State                             string `gorm:"size:24;index"`
-	Message                           string `gorm:"size:1024"`
-	PreviousState                     string `gorm:"size:32"`
-	NextOS                            string `gorm:"size:160"`
-	NextOSType                        string `gorm:"size:24"`
-	PendingSystemSecret               string `gorm:"type:text"`
-	RecoveryPointID                   string `gorm:"type:bigint;default:0"`
-	RecoveryPointName                 string `gorm:"size:64"`
-	SourceNodeID                      string `gorm:"type:bigint;default:0"`
-	TargetNodeID                      string `gorm:"type:bigint;index;default:0"`
-	TargetOptionsJSON                 string `gorm:"type:text"`
-	NextNetworkJSON                   string `gorm:"type:text"`
+	BillingAction                     string  `gorm:"size:32"`
+	BillingName                       string  `gorm:"size:255"`
+	BillingKey                        *string `gorm:"size:64;uniqueIndex"`
+	BillingDigest                     string  `gorm:"size:64"`
+	ResultJSON                        string  `gorm:"type:text"`
+	StartedAt                         *time.Time
+	UpdatePlan                        *master.ManagedUpdatePlan `gorm:"serializer:json;type:text"`
+	ID                                string                    `gorm:"primaryKey;type:bigint"`
+	ManagedProvision                  bool                      `gorm:"index;not null;default:false"`
+	CallbackKey                       string                    `gorm:"size:32;uniqueIndex;default:null"`
+	InstanceID                        string                    `gorm:"type:bigint;index;not null"`
+	Action                            string                    `gorm:"size:24"`
+	State                             string                    `gorm:"size:24;index"`
+	Message                           string                    `gorm:"size:1024"`
+	PreviousState                     string                    `gorm:"size:32"`
+	NextOS                            string                    `gorm:"size:160"`
+	NextOSType                        string                    `gorm:"size:24"`
+	PendingSystemSecret               string                    `gorm:"type:text"`
+	RecoveryPointID                   string                    `gorm:"type:bigint;default:0"`
+	RecoveryPointName                 string                    `gorm:"size:64"`
+	SourceNodeID                      string                    `gorm:"type:bigint;default:0"`
+	TargetNodeID                      string                    `gorm:"type:bigint;index;default:0"`
+	TargetOptionsJSON                 string                    `gorm:"type:text"`
+	NextNetworkJSON                   string                    `gorm:"type:text"`
 	NextCPU, NextMemoryMB, NextDiskGB int
 	NextPortLimit, NextDomainLimit    *int
 	NextFirewallEnabled               *bool
@@ -595,7 +602,7 @@ func (s *Store) Assign(ctx context.Context, id, cid string) error {
 	return e
 }
 func (r taskRow) domain() master.Task {
-	return master.Task{ManagedProvision: r.ManagedProvision, ID: r.ID, CallbackKey: r.CallbackKey, InstanceID: r.InstanceID, Action: r.Action, State: r.State, Message: r.Message, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, PreviousState: r.PreviousState, NextOS: r.NextOS, NextOSType: r.NextOSType, NextCPU: r.NextCPU, NextMemoryMB: r.NextMemoryMB, NextDiskGB: r.NextDiskGB, NextPortLimit: r.NextPortLimit, NextDomainLimit: r.NextDomainLimit, NextFirewallEnabled: r.NextFirewallEnabled, RecoveryPointID: publicID(r.RecoveryPointID), RecoveryPointName: r.RecoveryPointName, SourceNodeID: publicID(r.SourceNodeID), TargetNodeID: publicID(r.TargetNodeID), TargetOptions: decode(r.TargetOptionsJSON), NextNetwork: decode(r.NextNetworkJSON)}
+	return master.Task{UpdatePlan: r.UpdatePlan, ManagedProvision: r.ManagedProvision, ID: r.ID, CallbackKey: r.CallbackKey, InstanceID: r.InstanceID, Action: r.Action, State: r.State, Message: r.Message, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, PreviousState: r.PreviousState, NextOS: r.NextOS, NextOSType: r.NextOSType, NextCPU: r.NextCPU, NextMemoryMB: r.NextMemoryMB, NextDiskGB: r.NextDiskGB, NextPortLimit: r.NextPortLimit, NextDomainLimit: r.NextDomainLimit, NextFirewallEnabled: r.NextFirewallEnabled, RecoveryPointID: publicID(r.RecoveryPointID), RecoveryPointName: r.RecoveryPointName, SourceNodeID: publicID(r.SourceNodeID), TargetNodeID: publicID(r.TargetNodeID), TargetOptions: decode(r.TargetOptionsJSON), NextNetwork: decode(r.NextNetworkJSON)}
 }
 func (s *Store) Begin(ctx context.Context, i master.Instance, t master.Task, create bool, p master.Principal) error {
 	return s.begin(ctx, &i, t, create, p, nil)
@@ -653,6 +660,9 @@ func (s *Store) begin(ctx context.Context, i *master.Instance, t master.Task, cr
 				expiryStatus = "applied"
 			}
 			q := tx.Model(&instanceRow{}).Where("id = ? AND busy_task = 0 AND state = ? AND COALESCE(expiry_status, '') = ?", i.ID, i.State, expiryStatus)
+			if t.UpdatePlan != nil {
+				q = q.Where("node_id = ? AND cpu = ? AND memory_mb = ? AND disk_gb = ? AND COALESCE(controller_host_id,0) = ? AND COALESCE(controller_instance_id,0) = ?", i.NodeID, i.CPU, i.MemoryMB, i.DiskGB, i.ControllerHostID, i.ControllerInstanceID)
+			}
 			if p.Kind == "customer" {
 				q = q.Where("customer_id = ?", p.ID)
 			}
@@ -747,7 +757,11 @@ func (s *Store) begin(ctx context.Context, i *master.Instance, t master.Task, cr
 				if t.Action == "remove_snapshot" || t.Action == "remove_backup" {
 					state = "deleting"
 				}
-				q := tx.Model(&recoveryPointRow{}).Where("id = ? AND instance_id = ? AND kind = ? AND name = ? AND state = ?", t.RecoveryPointID, i.ID, kind, t.RecoveryPointName, "ready")
+				expected := "ready"
+				if t.DiscardFailedBackup && t.Action == "remove_backup" {
+					expected = "failed"
+				}
+				q := tx.Model(&recoveryPointRow{}).Where("id = ? AND instance_id = ? AND kind = ? AND name = ? AND state = ?", t.RecoveryPointID, i.ID, kind, t.RecoveryPointName, expected)
 				if err := changed(q.Update("state", state), master.ErrConflict); err != nil {
 					return err
 				}
@@ -761,14 +775,22 @@ func (s *Store) begin(ctx context.Context, i *master.Instance, t master.Task, cr
 		if err != nil {
 			return err
 		}
-		row := taskRow{ManagedProvision: t.ManagedProvision, CallbackKey: t.CallbackKey, SourceNodeID: t.SourceNodeID, TargetNodeID: t.TargetNodeID, TargetOptionsJSON: targetOptions, NextNetworkJSON: nextNetwork, ID: t.ID, InstanceID: t.InstanceID, Action: t.Action, State: t.State, Message: t.Message, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, PreviousState: t.PreviousState, NextOS: t.NextOS, NextOSType: t.NextOSType, NextCPU: t.NextCPU, NextMemoryMB: t.NextMemoryMB, NextDiskGB: t.NextDiskGB, NextPortLimit: t.NextPortLimit, NextDomainLimit: t.NextDomainLimit, NextFirewallEnabled: t.NextFirewallEnabled, RecoveryPointID: t.RecoveryPointID, RecoveryPointName: t.RecoveryPointName}
+		row := taskRow{UpdatePlan: t.UpdatePlan, ManagedProvision: t.ManagedProvision, CallbackKey: t.CallbackKey, SourceNodeID: t.SourceNodeID, TargetNodeID: t.TargetNodeID, TargetOptionsJSON: targetOptions, NextNetworkJSON: nextNetwork, ID: t.ID, InstanceID: t.InstanceID, Action: t.Action, State: t.State, Message: t.Message, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, PreviousState: t.PreviousState, NextOS: t.NextOS, NextOSType: t.NextOSType, NextCPU: t.NextCPU, NextMemoryMB: t.NextMemoryMB, NextDiskGB: t.NextDiskGB, NextPortLimit: t.NextPortLimit, NextDomainLimit: t.NextDomainLimit, NextFirewallEnabled: t.NextFirewallEnabled, RecoveryPointID: t.RecoveryPointID, RecoveryPointName: t.RecoveryPointName}
+		row.attachBilling(ctx, i.Name)
 		if t.NextSystemPassword != "" {
 			row.PendingSystemSecret, err = s.encrypt("task-system/"+t.ID+"/"+i.ID, t.NextSystemPassword)
 			if err != nil {
 				return err
 			}
 		}
-		return tx.Create(&row).Error
+		if err := tx.Create(&row).Error; err != nil {
+			return err
+		}
+		if t.DiscardFailedBackup && t.Action == "remove_backup" {
+			transaction := &Store{db: tx, seal: s.seal}
+			return transaction.Finish(ctx, t, "succeeded", i.State, "已清理创建失败的备份记录", t.CreatedAt)
+		}
+		return nil
 	}))
 }
 func (s *Store) Task(ctx context.Context, id string) (master.Task, error) {
@@ -960,6 +982,9 @@ func (s *Store) Finish(ctx context.Context, t master.Task, result, instState, ms
 			}
 			return changed(tx.Where("id = ? AND busy_task = ?", t.InstanceID, t.ID).Delete(&instanceRow{}), master.ErrConflict)
 		}
-		return changed(tx.Model(&instanceRow{}).Where("id = ? AND busy_task = ?", t.InstanceID, t.ID).Updates(values), master.ErrConflict)
+		if err := changed(tx.Model(&instanceRow{}).Where("id = ? AND busy_task = ?", t.InstanceID, t.ID).Updates(values), master.ErrConflict); err != nil {
+			return err
+		}
+		return recordBillingResult(tx, t)
 	})
 }

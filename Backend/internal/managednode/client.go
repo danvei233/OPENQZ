@@ -86,6 +86,11 @@ func (c *Client) DeleteReceipt(ctx context.Context, i master.Instance, task mast
 }
 
 func (c *Client) call(ctx context.Context, hostID, instanceID int64, action, requestID string, params any, target any) error {
+	return c.invoke(ctx, hostID, instanceID, action, requestID, params, target, false)
+}
+
+// For durable steps the reconciler reads the same receipt on the next pass.
+func (c *Client) invoke(ctx context.Context, hostID, instanceID int64, action, requestID string, params, target any, deferReceipt bool) error {
 	if c.Hub == nil {
 		return failure("新控制器连接服务尚未启用")
 	}
@@ -121,6 +126,9 @@ func (c *Client) call(ctx context.Context, hostID, instanceID int64, action, req
 				waiting: task.ID > 0 && task.HostID == hostID && task.InstanceID == instanceID && task.Action == action}
 		}
 		for task.State == "queued" || task.State == "running" {
+			if deferReceipt {
+				return waiting()
+			}
 			select {
 			case <-ctx.Done():
 				return waiting()
@@ -180,6 +188,7 @@ type observation struct {
 	Name     string  `json:"name"`
 	GUID     string  `json:"guid"`
 	State    string  `json:"state"`
+	CPU      int     `json:"cpu"`
 	CPUUsage float64 `json:"cpuUsage"`
 	Memory   float64 `json:"memory"`
 	Assigned float64 `json:"assigned"`
@@ -236,6 +245,7 @@ func (c *Client) Execute(ctx context.Context, node master.Node, instance master.
 		return c.Client.Execute(ctx, node, instance, op)
 	}
 	action := "power"
+	deferReceipt := false
 	var params any
 	switch op.Action {
 	case "state":
@@ -259,6 +269,7 @@ func (c *Client) Execute(ctx context.Context, node master.Node, instance master.
 			}
 		}
 		action = "instance.delete"
+		deferReceipt = instance.ControllerHostID > 0 && instance.ControllerInstanceID > 0 && op.TaskID != ""
 		params = map[string]any{"deleteStorage": true, "deleteBackups": true, "force": true}
 	case "start", "unlock", "stop", "restart", "poweroff", "lock":
 		power := map[string]string{"start": "start", "unlock": "start", "stop": "shutdown", "restart": "reboot", "poweroff": "force_off", "lock": "force_off"}[op.Action]
@@ -293,6 +304,7 @@ func (c *Client) Execute(ctx context.Context, node master.Node, instance master.
 			parts[0] = "delete"
 		}
 		action = parts[1] + "." + parts[0]
+		deferReceipt = op.TaskID != ""
 		id, err := strconv.ParseInt(op.RecoveryPointID, 10, 64)
 		if err != nil || id <= 0 {
 			return master.NodeResult{}, failure("恢复点 ID 无效")
@@ -325,10 +337,9 @@ func (c *Client) Execute(ctx context.Context, node master.Node, instance master.
 	if action == "get" {
 		target = &observed
 	}
-	if err := c.call(ctx, hostID, instanceID, action, op.TaskID, params, target); err != nil {
-		// Only acknowledged deletes have a persisted key that the delete
-		// reconciler can follow. A failed submit remains indeterminate.
-		if e, ok := err.(nodeError); ok && e.waiting && action == "instance.delete" && op.TaskID != "" {
+	if err := c.invoke(ctx, hostID, instanceID, action, op.TaskID, params, target, deferReceipt); err != nil {
+		// Only a matching durable receipt is safe to acknowledge.
+		if e, ok := err.(nodeError); ok && e.waiting && deferReceipt {
 			return master.NodeResult{Pending: true}, nil
 		}
 		return master.NodeResult{}, err
@@ -342,7 +353,7 @@ func (c *Client) Execute(ctx context.Context, node master.Node, instance master.
 	if op.Action == "lock" && state == "stopped" {
 		state = "locked"
 	}
-	if state == "" {
+	if state == "" && action != "get" {
 		state = instance.State
 	}
 	return master.NodeResult{State: state}, nil
