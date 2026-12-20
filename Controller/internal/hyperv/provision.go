@@ -63,22 +63,23 @@ type CreateParams struct {
 // A record is committed before native resources are allocated. It remains after
 // deletion, preventing ID reuse and allowing partial cleanup to resume.
 type instanceRecord struct {
-	HostID      host.ID   `gorm:"primaryKey;autoIncrement:false" json:"hostId"`
-	ID          host.ID   `gorm:"primaryKey;autoIncrement:false" json:"id"`
-	State       string    `json:"state"`
-	Name        string    `json:"name"`
-	PoolID      host.ID   `json:"poolId"`
-	Location    string    `json:"location"`
-	Volume      string    `json:"volume"`
-	Directory   string    `json:"directory"`
-	Bytes       uint64    `json:"bytes"`
-	CPU         uint64    `json:"cpu"`
-	MemoryBytes uint64    `json:"memoryBytes"`
-	Binding     string    `json:"-"`
-	Request     string    `json:"-"`
-	Error       string    `json:"error,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	HostID       host.ID   `gorm:"primaryKey;autoIncrement:false" json:"hostId"`
+	ID           host.ID   `gorm:"primaryKey;autoIncrement:false" json:"id"`
+	State        string    `json:"state"`
+	Name         string    `json:"name"`
+	PoolID       host.ID   `json:"poolId"`
+	Location     string    `json:"location"`
+	DataLocation string    `json:"dataLocation,omitempty"`
+	Volume       string    `json:"volume"`
+	Directory    string    `json:"directory"`
+	Bytes        uint64    `json:"bytes"`
+	CPU          uint64    `json:"cpu"`
+	MemoryBytes  uint64    `json:"memoryBytes"`
+	Binding      string    `json:"-"`
+	Request      string    `json:"-"`
+	Error        string    `json:"error,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
 func (instanceRecord) TableName() string { return "hyperv_instance_records" }
@@ -126,10 +127,11 @@ func (s *Service) reserveDiskGrowth(ctx context.Context, b Binding, diskID host.
 	var row instanceRecord
 	db := s.Ledger.db.WithContext(ctx)
 	err := db.Where("host_id=? AND id=?", s.Config.HostID, b.ID).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	imported := errors.Is(err, gorm.ErrRecordNotFound)
+	if imported && s.Config.VSOCK == nil {
 		return nil
 	}
-	if err != nil {
+	if err != nil && !imported {
 		return err
 	}
 	if size > 64<<40 {
@@ -139,13 +141,41 @@ func (s *Service) reserveDiskGrowth(ctx context.Context, b Binding, diskID host.
 	if err != nil {
 		return err
 	}
-	var total uint64
+	var total, growth uint64
+	var volume string
 	for _, disk := range vm.Disks {
 		if disk.ID == diskID {
+			volume, _, _ = strings.Cut(disk.Path, ":")
+			growth = subtract(size, disk.Size)
 			total += max(disk.Size, size)
 		} else {
 			total += disk.Size
 		}
+	}
+	if s.Config.VSOCK != nil {
+		if growth == 0 || imported && len(s.Config.StoragePools) == 0 {
+			return nil
+		}
+		locations, err := s.storageLocations(ctx)
+		if err != nil {
+			return err
+		}
+		for _, location := range locations {
+			if location.Volume != volume || location.Kind == "backup" || location.Kind == "snapshot" {
+				continue
+			}
+			if location.Error != "" || location.Available < growth {
+				return domain.ErrStorageGrowth
+			}
+			if imported {
+				return nil
+			}
+			return db.Model(&row).Update("bytes", total).Error
+		}
+		if imported {
+			return nil // Imported guests can predate the configured pools.
+		}
+		return domain.ErrStorageLocation
 	}
 	if total <= row.Bytes {
 		return nil
@@ -165,19 +195,23 @@ func (s *Service) reserveDiskGrowth(ctx context.Context, b Binding, diskID host.
 	return domain.ErrStorageLocation
 }
 
-type storageLocation struct {
-	Path      string  `json:"path"`
-	Volume    string  `json:"volume"`
-	Size      uint64  `json:"size"`
-	Free      uint64  `json:"free"`
-	PoolID    host.ID `json:"poolId"`
-	PoolName  string  `json:"poolName"`
-	Reserved  uint64  `json:"reserved"`
-	Available uint64  `json:"available"`
-	Reserve   uint64  `json:"reserve"`
-	Error     string  `json:"error,omitempty"`
-	Used      uint64  `json:"used"`
-	Allocated uint64  `json:"allocated"`
+type StorageLocation struct {
+	Device        string  `json:"device,omitempty"`
+	Kind          string  `json:"kind,omitempty"`
+	LimitBytes    uint64  `json:"limitBytes,omitempty"`
+	Provisionable *bool   `json:"provisionable,omitempty"`
+	Path          string  `json:"path"`
+	Volume        string  `json:"volume"`
+	Size          uint64  `json:"size"`
+	Free          uint64  `json:"free"`
+	PoolID        host.ID `json:"poolId"`
+	PoolName      string  `json:"poolName"`
+	Reserved      uint64  `json:"reserved"`
+	Available     uint64  `json:"available"`
+	Reserve       uint64  `json:"reserve"`
+	Error         string  `json:"error,omitempty"`
+	Used          uint64  `json:"used"`
+	Allocated     uint64  `json:"allocated"`
 }
 
 func subtract(a, b uint64) uint64 {
@@ -187,25 +221,19 @@ func subtract(a, b uint64) uint64 {
 	return a - b
 }
 
-func (s *Service) storageLocations(ctx context.Context) ([]storageLocation, error) {
+func (s *Service) storageLocations(ctx context.Context) ([]StorageLocation, error) {
 	if s.Config.VSOCK != nil {
 		raw, err := s.Platform.Execute(ctx, "storage.pools", nil)
 		if err != nil {
 			return nil, err
 		}
-		var rows []storageLocation
+		var rows []StorageLocation
 		if err = json.Unmarshal(raw, &rows); err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			for _, pool := range s.Config.StoragePools {
-				if row.PoolID == pool.ID {
-					row.Available = subtract(row.Free, subtract(row.Allocated, row.Used))
-					return []storageLocation{row}, nil
-				}
-			}
-		}
-		return nil, domain.ErrPVEStorage
+		// The PVE adapter accounts for native QCOW2 allocations, including
+		// enrolled VMs outside the provisioning ledger, and pool-wide limits.
+		return rows, nil
 	}
 	paths := []string{}
 	for _, pool := range s.Config.StoragePools {
@@ -226,7 +254,7 @@ func (s *Service) storageLocations(ctx context.Context) ([]storageLocation, erro
 		return nil, err
 	}
 	var observed struct {
-		Locations []storageLocation  `json:"locations"`
+		Locations []StorageLocation  `json:"locations"`
 		Used      map[host.ID]uint64 `json:"used"`
 	}
 	if err := json.Unmarshal(raw, &observed); err != nil {
@@ -239,10 +267,10 @@ func (s *Service) storageLocations(ctx context.Context) ([]storageLocation, erro
 		poolAllocated[row.PoolID] += row.Bytes
 		locationAllocated[strings.ToLower(filepath.Clean(row.Location))] += row.Bytes
 	}
-	out := []storageLocation{}
+	out := []StorageLocation{}
 	for _, pool := range s.Config.StoragePools {
 		for _, path := range pool.Locations {
-			location := storageLocation{Path: path, PoolID: pool.ID, PoolName: pool.Name, Error: "storage location returned no observation"}
+			location := StorageLocation{Path: path, PoolID: pool.ID, PoolName: pool.Name, Error: "storage location returned no observation"}
 			for _, entry := range observed.Locations {
 				if strings.EqualFold(filepath.Clean(entry.Path), filepath.Clean(path)) {
 					location = entry
@@ -264,6 +292,54 @@ func (s *Service) storageLocations(ctx context.Context) ([]storageLocation, erro
 		}
 	}
 	return out, nil
+}
+
+func (s *Service) chooseStorage(locations []StorageLocation, p CreateParams) (StorageLocation, string, error) {
+	sort.SliceStable(locations, func(i, j int) bool { return locations[i].Available > locations[j].Available })
+	separateData := false
+	if s.Config.VSOCK != nil && p.DataBytes > 0 {
+		for _, pool := range s.Config.StoragePools {
+			if pool.Kind == "data" {
+				separateData = true
+				break
+			}
+		}
+	}
+	required := p.SystemBytes
+	if !separateData {
+		required += p.DataBytes
+	}
+	foundSystem := false
+	for _, system := range locations {
+		if system.Kind != "" && system.Kind != "system" || system.Provisionable != nil && !*system.Provisionable {
+			continue
+		}
+		if system.Error != "" || system.Available < required || p.StoragePoolID != 0 && p.StoragePoolID != system.PoolID {
+			continue
+		}
+		if !separateData {
+			return system, "", nil
+		}
+		foundSystem = true
+		for _, data := range locations {
+			if data.Kind != "data" || data.Error != "" || data.Available < p.DataBytes {
+				continue
+			}
+			if system.Device != "" && system.Device == data.Device {
+				// Both individual pool quotas must fit, and the filesystem
+				// must accommodate both disks without consuming either reserve.
+				free := min(subtract(system.Free, system.Reserved), subtract(data.Free, data.Reserved))
+				if subtract(free, max(system.Reserve, data.Reserve)) < required+p.DataBytes {
+					continue
+				}
+			}
+			return system, data.Path, nil
+		}
+	}
+	if foundSystem {
+		return StorageLocation{}, "", domain.StorageShortage(0, p.DataBytes)
+	}
+	return StorageLocation{}, "", domain.StorageShortage(uint64(p.StoragePoolID), required)
 }
 
 func (s *Service) checkCreateCapacity(ctx context.Context, p CreateParams) error {
@@ -526,17 +602,9 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 		if storageErr != nil {
 			return nil, storageErr
 		}
-		sort.SliceStable(locations, func(i, j int) bool { return locations[i].Available > locations[j].Available })
-		var chosen *storageLocation
-		for _, location := range locations {
-			if location.Error == "" && location.Available >= p.SystemBytes+p.DataBytes && (p.StoragePoolID == 0 || p.StoragePoolID == location.PoolID) {
-				entry := location
-				chosen = &entry
-				break
-			}
-		}
-		if chosen == nil {
-			return nil, domain.StorageShortage(uint64(p.StoragePoolID), p.SystemBytes+p.DataBytes)
+		chosen, dataLocation, placementErr := s.chooseStorage(locations, p)
+		if placementErr != nil {
+			return nil, placementErr
 		}
 		b := Binding{ID: r.InstanceID, GuestOS: p.GuestOS, Disks: []DiskBinding{{ID: p.SystemDiskID, Role: "system", Slot: Slot{Controller: "SCSI"}}}}
 		if p.Generation == 1 && s.Config.VSOCK == nil {
@@ -551,7 +619,7 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 			b.NICs = append(b.NICs, NICBinding{ID: requests[i].AttachmentID, MAC: strings.ToUpper(fmt.Sprintf("%X", mac[:6])), Switch: network.Switch, Role: network.Role, NATPool: network.NATPool})
 		}
 		record = instanceRecord{HostID: s.Config.HostID, ID: r.InstanceID, Name: p.Name, State: "provisioning",
-			PoolID: chosen.PoolID, Location: chosen.Path, Volume: chosen.Volume,
+			PoolID: chosen.PoolID, Location: chosen.Path, Volume: chosen.Volume, DataLocation: dataLocation,
 			Directory: filepath.Join(chosen.Path, fmt.Sprintf("openqz-%d-%d", s.Config.HostID, r.InstanceID)),
 			Bytes:     p.SystemBytes + p.DataBytes, CPU: p.CPU, MemoryBytes: p.MemoryBytes, Binding: string(marshal(b)), Request: string(marshal(p))}
 		err = db.Transaction(func(tx *gorm.DB) error {
@@ -624,6 +692,9 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 	}
 	payload := map[string]any{"hostId": s.Config.HostID, "instanceId": r.InstanceID, "directory": record.Directory,
 		"location": record.Location, "binding": binding, "config": p, "image": image, "iso": iso}
+	if record.DataLocation != "" {
+		payload["dataLocation"] = record.DataLocation
+	}
 	result, nativeErr := s.Platform.Execute(ctx, "instance.create", payload)
 	if nativeErr != nil {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

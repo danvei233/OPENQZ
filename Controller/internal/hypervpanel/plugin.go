@@ -88,6 +88,21 @@ func limit(s string) (*uint64, error) {
 	return &v, nil
 }
 
+func parseLimits(instances, cpu, memoryBytes string) (hyperv.Limits, error) {
+	var limits hyperv.Limits
+	var err error
+	if limits.Instances, err = limit(instances); err != nil {
+		return limits, errors.New("最大实例数必须是非负整数或留空")
+	}
+	if limits.CPU, err = limit(cpu); err != nil {
+		return limits, errors.New("最大分配核心数必须是非负整数或留空")
+	}
+	if limits.MemoryBytes, err = limit(memoryBytes); err != nil {
+		return limits, errors.New("最大分配内存超出范围或格式错误")
+	}
+	return limits, nil
+}
+
 func Register(m *rt.Manager, s *hyperv.Service, path string) error {
 	return RegisterManaged(m, s, path, filepath.Join(filepath.Dir(path), "ikuai-settings.json"), filepath.Join(filepath.Dir(path), "ikuai-password"))
 }
@@ -98,7 +113,7 @@ func RegisterManaged(m *rt.Manager, s *hyperv.Service, path, routerPath, passwor
 		Functions: []sdk.Function{{Name: "settings"}, {Name: "host"}, {Name: "capacity"}, {Name: "list"}, {Name: "save"}, {Name: "saveHost"}, {Name: "testRouter"}, {Name: "discover"}, {Name: "hostProcesses"}, {Name: "stopHostProcess"}, {Name: "hostShellStart"}, {Name: "hostShellWrite"}, {Name: "hostShellRead"}, {Name: "hostShellClose"}, {Name: "hostShellResize"}},
 		WebPages: []sdk.WebPage{
 			{ID: "overview", Title: "宿主机管理", Entry: "page.mjs", Module: "./Overview", Calls: []string{"host", "capacity", "list"}},
-			{ID: "settings", Title: "宿主机设置", Entry: "host-settings.mjs", Module: "./Settings", Calls: []string{"settings", "save", "saveHost", "readPageSettings", "savePageSection", "testRouter", "discoverStorage", "listMedia"}},
+			{ID: "settings", Title: "宿主机设置", Entry: "host-settings.mjs", Module: "./Settings", Calls: []string{"settings", "save", "saveHost", "readPageSettings", "savePageSection", "testRouter", "discoverStorage", "listMedia", "listMediaMeta", "saveMediaMeta", "capacity"}},
 			{ID: "shell", Title: "宿主机 Shell", Entry: "terminal.mjs", Module: "./Shell", Calls: []string{"hostShellStart", "hostShellWrite", "hostShellRead", "hostShellClose", "hostShellResize"}},
 			{ID: "tasks", Title: "任务管理器", Entry: "argus.mjs", Module: "./Tasks", Calls: []string{"taskData", "stopHostProcess"}},
 		},
@@ -110,7 +125,7 @@ func RegisterManaged(m *rt.Manager, s *hyperv.Service, path, routerPath, passwor
 		},
 	}
 	manifest.Functions = append(manifest.Functions, sdk.Function{Name: "readPageSettings"}, sdk.Function{Name: "savePageSection"}, sdk.Function{Name: "discoverStorage"})
-	manifest.Functions = append(manifest.Functions, sdk.Function{Name: "taskData"}, sdk.Function{Name: "listMedia"})
+	manifest.Functions = append(manifest.Functions, sdk.Function{Name: "taskData"}, sdk.Function{Name: "listMedia"}, sdk.Function{Name: "listMediaMeta"}, sdk.Function{Name: "saveMediaMeta"})
 	if err := m.RegisterBuiltin(manifest, map[string][]byte{"page.mjs": page, "terminal.mjs": terminalPage, "argus.mjs": argusPage, "host-settings.mjs": []byte(strings.ReplaceAll(string(dashboardPage), "__SECTION__", `"host"`))}, management); err != nil {
 		return err
 	}
@@ -145,6 +160,21 @@ func (p *plugin) readRouter() (routerSettings, string, error) {
 
 func (p *plugin) Call(ctx context.Context, name string, raw json.RawMessage) (json.RawMessage, error) {
 	switch name {
+	case "listMediaMeta":
+		files, err := p.service.MediaCandidates(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(files)
+	case "saveMediaMeta":
+		var edit hyperv.MediaMetaEdit
+		if err := hyperv.Decode(bytes.NewReader(raw), &edit); err != nil {
+			return nil, err
+		}
+		if err := p.service.UpdateMediaMeta(ctx, edit); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"ok":true}`), nil
 	case "listMedia":
 		data, e := p.service.Execute(ctx, hyperv.Request{Action: "media.list", Params: json.RawMessage(`{}`)})
 		if e != nil {
@@ -267,7 +297,7 @@ func (p *plugin) Call(ctx context.Context, name string, raw json.RawMessage) (js
 			"backup":       {"backupRoot"},
 			"snapshot":     {"snapshotConsistency"},
 			"host":         {"instances", "cpu", "memoryBytes"},
-			"media":        {"mediaRoots", "mediaOwners"},
+			"media":        {"mediaRoots"},
 			"port-mapping": {"rescueIp", "natInterface", "forwardPortStart", "forwardPortEnd", "vsockPortStart", "vsockPortEnd", "vsockRemoteOnly", "forwardAddress", "router", "routerPassword"},
 		}
 		allowed, ok := keys[patch.Section]
@@ -322,13 +352,13 @@ func (p *plugin) Call(ctx context.Context, name string, raw json.RawMessage) (js
 		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		_, savedPassword, err := p.readRouter()
+		saved, savedPassword, err := p.readRouter()
 		if err != nil {
 			return nil, err
 		}
-		password := input.RouterPassword
-		if password == "" {
-			password = savedPassword
+		_, password, err := p.prepareRouter(input, saved, savedPassword)
+		if err != nil {
+			return nil, err
 		}
 		client, err := ikuai.New(ikuai.Config{URL: input.Router.URL, Username: input.Router.Username, Password: password, TLSFingerprint: input.Router.TLSFingerprint})
 		if err != nil {
@@ -374,17 +404,11 @@ func (p *plugin) Call(ctx context.Context, name string, raw json.RawMessage) (js
 				}
 			}
 		}
-		config.MediaOwners = input.MediaOwners
+		config.MediaOwners = previous.MediaOwners // Legacy data only; sidecars are authoritative.
 		config.Networks = input.Networks
 		config.StoragePools = input.StoragePools
-		if config.Limits.Instances, err = limit(input.Instances); err != nil {
-			return nil, fmt.Errorf("最大虚拟机数: %w", err)
-		}
-		if config.Limits.CPU, err = limit(input.CPU); err != nil {
-			return nil, fmt.Errorf("最大分配核心数: %w", err)
-		}
-		if config.Limits.MemoryBytes, err = limit(input.MemoryBytes); err != nil {
-			return nil, fmt.Errorf("最大分配内存: %w", err)
+		if config.Limits, err = parseLimits(input.Instances, input.CPU, input.MemoryBytes); err != nil {
+			return nil, err
 		}
 		if err := config.Validate(); err != nil {
 			return nil, err
@@ -394,63 +418,71 @@ func (p *plugin) Call(ctx context.Context, name string, raw json.RawMessage) (js
 				return nil, err
 			}
 		}
-		oldRouter, oldPassword, err := p.readRouter()
+		activeRouter, changed, err := p.persistWithRouter(input, config)
 		if err != nil {
-			return nil, err
-		}
-		newRouter, password, err := p.prepareRouter(input, oldPassword)
-		if err != nil {
-			return nil, err
-		}
-		var activeRouter hyperv.Router
-		if newRouter.URL != "" {
-			activeRouter, err = ikuai.New(ikuai.Config{URL: newRouter.URL, Username: newRouter.Username, Password: password, TLSFingerprint: newRouter.TLSFingerprint})
-			if err != nil {
-				return nil, err
-			}
-		}
-		restoreRouter := func() {
-			if oldRouter.URL == "" {
-				_ = os.Remove(p.routerPath)
-				_ = os.Remove(p.passwordPath)
-				return
-			}
-			_ = writePrivate(p.passwordPath, []byte(oldPassword))
-			_ = writeJSON(p.routerPath, oldRouter)
-		}
-		if newRouter.URL == "" {
-			if err := removeIfPresent(p.routerPath); err != nil {
-				return nil, err
-			}
-			if err := removeIfPresent(p.passwordPath); err != nil {
-				restoreRouter()
-				return nil, err
-			}
-		} else {
-			if input.RouterPassword != "" || oldPassword == "" {
-				if err := writePrivate(p.passwordPath, []byte(password)); err != nil {
-					restoreRouter()
-					return nil, err
-				}
-			}
-			if err := writeJSON(p.routerPath, newRouter); err != nil {
-				restoreRouter()
-				return nil, err
-			}
-		}
-		if err := writeJSON(p.path, config); err != nil {
-			restoreRouter()
 			return nil, err
 		}
 		p.service.UpdateRuntimeConfig(config, activeRouter)
 		response := map[string]any{"ok": true, "applied": true}
-		if oldRouter != newRouter {
+		if changed {
 			response["routerApplied"] = true
 		}
 		return json.Marshal(response)
 	default:
 		return nil, errors.New("unknown Hyper-V panel function")
 	}
+}
+
+func (p *plugin) persistWithRouter(input settingsInput, config any) (hyperv.Router, bool, error) {
+	oldRouter, oldPassword, err := p.readRouter()
+	if err != nil {
+		return nil, false, err
+	}
+	newRouter, password, err := p.prepareRouter(input, oldRouter, oldPassword)
+	if err != nil {
+		return nil, false, err
+	}
+	var activeRouter hyperv.Router
+	if newRouter.URL != "" {
+		activeRouter, err = ikuai.New(ikuai.Config{URL: newRouter.URL, Username: newRouter.Username, Password: password, TLSFingerprint: newRouter.TLSFingerprint})
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	restoreRouter := func() {
+		if oldRouter.URL == "" {
+			_ = os.Remove(p.routerPath)
+			_ = os.Remove(p.passwordPath)
+			return
+		}
+		_ = writePrivate(p.passwordPath, []byte(oldPassword))
+		_ = writeJSON(p.routerPath, oldRouter)
+	}
+	if newRouter.URL == "" {
+		if err := removeIfPresent(p.routerPath); err != nil {
+			return nil, false, err
+		}
+		if err := removeIfPresent(p.passwordPath); err != nil {
+			restoreRouter()
+			return nil, false, err
+		}
+	} else {
+		if input.RouterPassword != "" || oldPassword == "" {
+			if err := writePrivate(p.passwordPath, []byte(password)); err != nil {
+				restoreRouter()
+				return nil, false, err
+			}
+		}
+		if err := writeJSON(p.routerPath, newRouter); err != nil {
+			restoreRouter()
+			return nil, false, err
+		}
+	}
+	if err := writeJSON(p.path, config); err != nil {
+		restoreRouter()
+		return nil, false, err
+	}
+	return activeRouter, oldRouter != newRouter, nil
 }
 
 func (p *plugin) currentSettings() (json.RawMessage, error) {
@@ -484,13 +516,16 @@ func decodeSettings(raw json.RawMessage) (settingsInput, error) {
 	return value, nil
 }
 
-func (p *plugin) prepareRouter(input settingsInput, oldPassword string) (routerSettings, string, error) {
+func (p *plugin) prepareRouter(input settingsInput, saved routerSettings, oldPassword string) (routerSettings, string, error) {
 	config := input.Router
 	if strings.TrimSpace(config.URL) == "" && config.Username == "" && config.TLSFingerprint == "" && input.RouterPassword == "" {
 		return routerSettings{}, "", nil
 	}
 	password := input.RouterPassword
 	if password == "" {
+		if oldPassword != "" && config != saved {
+			return routerSettings{}, "", errors.New("修改 iKuai 地址、账号或证书指纹后，请重新输入密码")
+		}
 		password = oldPassword
 	}
 	if password == "" {

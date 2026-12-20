@@ -27,9 +27,6 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 		return c.confirmUpdate(ctx, instance, op, result, err)
 	case "recreate":
 		op.OS, op.OSType = instance.OS, instance.OSType
-		if node.Type == "hyperv" && instance.ControllerVMID != "" && instance.Network["_qz_hyperv_origin"] == instance.ControllerVMID && !master.ManagedTemplate(node.Type, op.OS) {
-			op.OS += "-guest.vhdx"
-		}
 		if instance.State == "failed" {
 			return c.createManaged(ctx, node, instance, op)
 		}
@@ -67,21 +64,12 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 	if err != nil {
 		return master.NodeResult{}, nodeError{message: "获取宿主机镜像目录: " + err.Error()}
 	}
-	var selected *mediaItem
-	for _, item := range catalog {
-		if item.Kind == "image" && item.Name == op.OS {
-			if selected != nil {
-				return master.NodeResult{}, failure("宿主机系统镜像名称重复: " + op.OS)
-			}
-			copy := item
-			selected = &copy
-		}
-	}
 	platform := node.Type
 	if platform == "" {
 		platform = "hyperv"
 	}
-	if selected == nil || selected.ID <= 0 || !master.ManagedTemplate(platform, selected.Name) || (selected.GuestOS != "linux" && selected.GuestOS != "windows") || (selected.GuestOS == "windows") != (op.OSType == "windows") {
+	selected, ok := selectedTemplate(catalog, platform, instance, op)
+	if !ok {
 		return master.NodeResult{}, failure("宿主机系统镜像未找到: " + op.OS)
 	}
 	if op.Password == "" {
@@ -160,16 +148,8 @@ func (c *Client) createManaged(ctx context.Context, node master.Node, i master.I
 	if err != nil {
 		return master.NodeResult{}, err
 	}
-	var selected mediaItem
-	for _, item := range media {
-		if item.Kind == "image" && item.Name == op.OS && master.ManagedTemplate(node.Type, item.Name) {
-			if selected.ID != 0 {
-				return master.NodeResult{}, failure("模板名称重复")
-			}
-			selected = item
-		}
-	}
-	if selected.ID <= 0 || selected.Generation == 0 || selected.VirtualSize == 0 || (selected.GuestOS != "linux" && selected.GuestOS != "windows") || (selected.GuestOS == "windows") != (op.OSType == "windows") {
+	selected, ok := selectedTemplate(media, node.Type, i, op)
+	if !ok {
 		return master.NodeResult{}, failure("请选择与系统归属一致的已注入模板")
 	}
 	p := map[string]any{"name": i.Name, "cpu": i.CPU, "memoryBytes": uint64(i.MemoryMB) << 20, "systemBytes": max(selected.VirtualSize, uint64(managedOption(i, "os_size"))<<30), "generation": selected.Generation, "guestOs": selected.GuestOS, "mediaId": selected.ID, "storagePoolId": managedOption(i, "managed_pool_id"), "systemDiskId": managedOption(i, "managed_system_id"), "start": true, "password": op.Password}

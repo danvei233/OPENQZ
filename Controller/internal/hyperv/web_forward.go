@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	host "openqz/controller/sdk/host/v1"
 
@@ -46,15 +47,17 @@ func (s *Service) web(ctx context.Context, b Binding, r Request) (any, error) {
 		return nil, err
 	}
 	db := s.Ledger.db.WithContext(ctx)
+	var old webForward
+	if r.Action == "web.delete" || r.Action == "web.update" {
+		if err := db.Where("host_id=? AND instance_id=? AND id=?", s.Config.HostID, b.ID, input.ID).Take(&old).Error; err != nil {
+			return nil, err
+		}
+	}
 	if r.Action == "web.delete" {
-		var row webForward
-		if err := db.Where("host_id=? AND instance_id=? AND id=?", s.Config.HostID, b.ID, input.ID).Take(&row).Error; err != nil {
+		if err := s.stopWeb(old); err != nil {
 			return nil, err
 		}
-		if err := s.stopWeb(row); err != nil {
-			return nil, err
-		}
-		return true, db.Delete(&row).Error
+		return true, db.Delete(&old).Error
 	}
 	input.Name = strings.TrimSpace(input.Name)
 	if input.Domain != "" {
@@ -100,14 +103,32 @@ func (s *Service) web(ctx context.Context, b Binding, r Request) (any, error) {
 		if err := db.Where("host_id=? AND (host_port IN ? OR https_host_port IN ?)", s.Config.HostID, ports, ports).Find(&occupied).Error; err != nil {
 			return err
 		}
+		for _, other := range s.Ledger.webEdits {
+			occupied = append(occupied, other)
+		}
 		for _, other := range occupied {
-			if row.Domain == "" || other.Domain == "" || row.Domain == other.Domain || row.HostPort == other.HTTPSHostPort || row.HTTPSHostPort == other.HostPort {
+			if other.ID != old.ID && row.conflicts(other) {
 				return domain.ErrWebOccupied
 			}
+		}
+		if old.ID != 0 {
+			if s.Ledger.webEdits == nil {
+				s.Ledger.webEdits = make(map[host.ID]webForward)
+			}
+			s.Ledger.webEdits[row.ID] = row
+			return nil
 		}
 		return db.Create(&row).Error
 	}(); err != nil {
 		return nil, err
+	}
+	if old.ID != 0 {
+		defer func() {
+			s.Ledger.resourcesMu.Lock()
+			delete(s.Ledger.webEdits, row.ID)
+			s.Ledger.resourcesMu.Unlock()
+		}()
+		return s.updateWeb(ctx, b, old, row)
 	}
 	if err := s.startWeb(ctx, b, row); err != nil {
 		if stopErr := s.stopWeb(row); stopErr != nil {
@@ -117,6 +138,52 @@ func (s *Service) web(ctx context.Context, b Binding, r Request) (any, error) {
 	}
 	return row, nil
 }
+
+func (row webForward) conflicts(other webForward) bool {
+	if row.HostPort == other.HTTPSHostPort || row.HTTPSHostPort == other.HostPort {
+		return true
+	}
+	shared := row.HostPort == other.HostPort || row.HTTPSHostPort != 0 && row.HTTPSHostPort == other.HTTPSHostPort
+	return shared && (row.Domain == "" || other.Domain == "" || row.Domain == other.Domain)
+}
+
+func (s *Service) updateWeb(ctx context.Context, b Binding, old, row webForward) (webForward, error) {
+	db := s.Ledger.db.WithContext(ctx).Model(&webForward{}).Where("host_id=? AND instance_id=? AND id=?", old.HostID, old.InstanceID, old.ID)
+	if old.Domain == row.Domain && old.GuestPort == row.GuestPort && old.HostPort == row.HostPort && old.HTTPSHostPort == row.HTTPSHostPort {
+		row.LastError = old.LastError
+		return row, db.Update("name", row.Name).Error
+	}
+	// Raw listeners need an exclusive socket. Named sites can reuse the
+	// existing gateway (including an unchanged half of the port pair).
+	stopFirst := old.conflicts(row) && (old.Domain == "" || row.Domain == "" || old.HostPort == row.HTTPSHostPort || old.HTTPSHostPort == row.HostPort)
+	restore := func(err error) (webForward, error) {
+		life, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+		defer cancel()
+		return webForward{}, errors.Join(err, s.startWeb(life, b, old))
+	}
+	if stopFirst {
+		if err := s.stopWeb(old); err != nil {
+			return restore(err)
+		}
+	}
+	if err := s.startWeb(ctx, b, row); err != nil {
+		err = errors.Join(err, s.stopWebExcept(row, old))
+		if stopFirst {
+			return restore(err)
+		}
+		return webForward{}, err
+	}
+	if !stopFirst {
+		if err := s.stopWebExcept(old, row); err != nil {
+			return restore(errors.Join(err, s.stopWebExcept(row, old)))
+		}
+	}
+	if err := db.Select("Name", "Domain", "GuestPort", "HostPort", "HTTPSHostPort", "LastError").Updates(&row).Error; err != nil {
+		return restore(errors.Join(err, s.stopWebExcept(row, old)))
+	}
+	return row, nil
+}
+
 func (s *Service) startWeb(ctx context.Context, b Binding, row webForward) error {
 	if row.Domain != "" {
 		n, ok := s.Rescue.(*NativeRescue)
@@ -136,12 +203,16 @@ func (s *Service) startWeb(ctx context.Context, b Binding, row webForward) error
 	return nil
 }
 func (s *Service) stopWeb(row webForward) error {
+	return s.stopWebExcept(row, webForward{})
+}
+
+func (s *Service) stopWebExcept(row, keep webForward) error {
 	if row.Domain != "" {
 		n, ok := s.Rescue.(*NativeRescue)
 		if !ok {
 			return domain.ErrWebOffline
 		}
-		return n.stopWebsite(row)
+		return n.stopWebsite(row, keep)
 	}
 	err := s.stopRescue(row.InstanceID, row.GuestPort, row.HostPort)
 	if row.HTTPSHostPort != 0 {

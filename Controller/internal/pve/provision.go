@@ -19,9 +19,11 @@ import (
 
 // Only reservations in this node identity's database authorize destruction.
 type reservation struct {
-	Machine `gorm:"embedded"`
-	Store   string
-	Deleted bool
+	Machine                `gorm:"embedded"`
+	Store                  string
+	DataStore              string
+	SystemBytes, DataBytes uint64
+	Deleted                bool
 }
 
 func (reservation) TableName() string { return "pve_reservations" }
@@ -73,6 +75,7 @@ func (p *Provider) resolveCID(ref string) string {
 type allocation struct {
 	InstanceID                 host.ID
 	VMID, Location, Image, ISO string
+	DataLocation               string
 	Config                     hyperv.CreateParams
 	Binding                    hyperv.Binding
 	Force, DeleteStorage       bool
@@ -179,7 +182,11 @@ func (p *Provider) checkOwned(ctx context.Context, r reservation) error {
 		vol, _, _ := strings.Cut(c.text(k), ",")
 		store, file, _ := strings.Cut(vol, ":")
 		parts := diskFile.FindStringSubmatch(file)
-		if (k != "scsi0" && k != "scsi1") || store != r.Store || parts == nil || parts[1] != strconv.Itoa(r.VMID) || parts[1] != parts[2] || parts[3] != "qcow2" {
+		expected := r.Store
+		if k == "scsi1" && r.DataStore != "" {
+			expected = r.DataStore
+		}
+		if (k != "scsi0" && k != "scsi1") || store != expected || parts == nil || parts[1] != strconv.Itoa(r.VMID) || parts[1] != parts[2] || parts[3] != "qcow2" {
 			return domain.ErrPVEDelete
 		}
 	}
@@ -208,7 +215,7 @@ func (p *Provider) exists(ctx context.Context, id int) (bool, error) {
 	}
 	return false, nil
 }
-func (p *Provider) reserve(ctx context.Context, q allocation) (reservation, error) {
+func (p *Provider) reserve(ctx context.Context, q allocation, system, data string) (reservation, error) {
 	spec := p.cfg.Provision
 	used, e := p.occupied(ctx)
 	if e != nil {
@@ -231,7 +238,8 @@ func (p *Provider) reserve(ctx context.Context, q allocation) (reservation, erro
 	if cid < 3 || peers[cid] {
 		return reservation{}, domain.ErrPVEIdentity
 	}
-	r := reservation{Machine: Machine{ID: q.InstanceID, UUID: key.String(), VMID: vmid, CID: cid, System: "scsi0", OS: q.Config.GuestOS}, Store: spec.Store}
+	r := reservation{Machine: Machine{ID: q.InstanceID, UUID: key.String(), VMID: vmid, CID: cid, System: "scsi0", OS: q.Config.GuestOS},
+		Store: system, DataStore: data, SystemBytes: q.Config.SystemBytes, DataBytes: q.Config.DataBytes}
 	if err := p.db.WithContext(ctx).Create(&r).Error; err != nil {
 		return reservation{}, err
 	}
@@ -244,12 +252,16 @@ func (p *Provider) create(ctx context.Context, q allocation, r reservation) (hyp
 	var zero hyperv.Observed
 	spec := p.cfg.Provision
 	v := q.Config
-	if !token.MatchString(v.Name) || q.Location != spec.Store+":" || v.SystemBytes%(1<<30) != 0 || v.DataBytes%(1<<30) != 0 || len(q.Binding.NICs) > 32 {
+	if !token.MatchString(v.Name) || v.SystemBytes%(1<<30) != 0 || v.DataBytes%(1<<30) != 0 || len(q.Binding.NICs) > 32 {
 		return zero, domain.ErrPVEProvision
 	}
-	disk := fmt.Sprintf("%s:%d,format=qcow2", spec.Store, v.SystemBytes>>30)
+	system, data, err := p.diskStores(q)
+	if err != nil {
+		return zero, err
+	}
+	disk := fmt.Sprintf("%s:%d,format=qcow2", system, v.SystemBytes>>30)
 	if q.Image != "" {
-		if filepath.Dir(q.Image) != spec.Templates || !token.MatchString(filepath.Base(q.Image)) || !strings.HasSuffix(q.Image, "-guest.qcow2") || strings.ContainsAny(q.Image, ",\n:") {
+		if !p.cfg.allowsTemplate(q.Image) || !token.MatchString(filepath.Base(q.Image)) || !strings.HasSuffix(q.Image, "-guest.qcow2") || strings.ContainsAny(q.Image, ",\n:") {
 			return zero, domain.ErrPVEMedia
 		}
 		raw, err := p.run(ctx, "qemu-img", "info", "--output=json", "-f", "qcow2", q.Image)
@@ -261,7 +273,7 @@ func (p *Provider) create(ctx context.Context, q allocation, r reservation) (hyp
 		if err != nil || json.Unmarshal(raw, &info) != nil || info.Size == 0 || info.Size > v.SystemBytes || info.Backing != "" || info.Data != "" {
 			return zero, domain.ErrTemplateMismatch
 		}
-		disk = spec.Store + ":0,format=qcow2,import-from=" + q.Image
+		disk = system + ":0,format=qcow2,import-from=" + q.Image
 	}
 	iso, order := "none", "scsi0;ide0"
 	if q.ISO != "" {
@@ -278,12 +290,12 @@ func (p *Provider) create(ctx context.Context, q allocation, r reservation) (hyp
 	existing := r.ID > 0
 	if !existing {
 		var err error
-		r, err = p.reserve(ctx, q)
+		r, err = p.reserve(ctx, q, system, data)
 		if err != nil {
 			return zero, err
 		}
 	}
-	if r.Store != spec.Store {
+	if r.Store != system || r.DataStore != data && !(r.DataStore == "" && data == system) {
 		return zero, domain.ErrPVEStorage
 	}
 	present := false
@@ -306,7 +318,7 @@ func (p *Provider) create(ctx context.Context, q allocation, r reservation) (hyp
 			args = append(args, "--localtime", "1")
 		}
 		if v.DataBytes > 0 {
-			args = append(args, "--scsi1", fmt.Sprintf("%s:%d,format=qcow2", spec.Store, v.DataBytes>>30))
+			args = append(args, "--scsi1", fmt.Sprintf("%s:%d,format=qcow2", data, v.DataBytes>>30))
 		}
 		for i, n := range q.Binding.NICs {
 			if len(n.MAC) != 12 || !token.MatchString(n.Switch) {

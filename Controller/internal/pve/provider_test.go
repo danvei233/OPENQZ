@@ -5,11 +5,66 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"openqz/domain"
 )
+
+func TestSnapshotMemoryOnlyForRunningGuest(t *testing.T) {
+	for _, tc := range []struct {
+		enabled bool
+		status  string
+		memory  bool
+	}{
+		{false, "running", false}, {true, "stopped", false}, {true, "running", true},
+	} {
+		p, m, c, _ := fixture(t)
+		p.cfg.SnapshotVMState = tc.enabled
+		created := false
+		p.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "qm" {
+				created = true
+				if strings.Contains(strings.Join(args, " "), "--vmstate 1") != tc.memory {
+					t.Fatalf("snapshot %+v: %v", tc, args)
+				}
+				return nil, nil
+			}
+			if strings.HasSuffix(args[1], "/status/current") {
+				return json.Marshal(map[string]string{"status": tc.status})
+			}
+			if strings.HasSuffix(args[1], "/config") {
+				return json.Marshal(c)
+			}
+			if strings.HasSuffix(args[1], "/snapshot") {
+				return []byte(`[{"name":"openqz-123"}]`), nil
+			}
+			return nil, fmt.Errorf("unexpected %s %v", name, args)
+		}
+		if _, e := p.snapshot(context.Background(), m, "snapshot.create", input{Label: "openqz-123 test"}); e != nil || !created {
+			t.Fatalf("%+v: %v", tc, e)
+		}
+	}
+}
+
+func TestTemplateRootsMatchRecursiveCatalog(t *testing.T) {
+	root := t.TempDir()
+	for _, sub := range []string{"main", "extra/linux", "extra-old"} {
+		if err := os.MkdirAll(filepath.Join(root, sub), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Config{Provision: &Provisioning{Templates: filepath.Join(root, "main")}, ExtraTemplates: []string{filepath.Join(root, "extra")}}
+	if !c.allowsTemplate(filepath.Join(root, "extra", "linux", "debian-guest.qcow2")) || c.allowsTemplate(filepath.Join(root, "extra-old", "debian-guest.qcow2")) {
+		t.Fatal("unexpected template scope")
+	}
+}
 
 func fixture(t *testing.T) (*Provider, Machine, *config, *int) {
 	t.Helper()

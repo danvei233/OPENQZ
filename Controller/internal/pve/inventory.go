@@ -186,51 +186,24 @@ func (p *Provider) host(ctx context.Context) (any, error) {
 		}
 	}
 	volumes := []any{}
+	configured := map[string]bool{}
+	for _, group := range p.cfg.StoragePools {
+		for _, path := range group.Locations {
+			store, err := p.directory(path, group.Kind)
+			if err != nil {
+				return nil, err
+			}
+			configured[store] = true
+		}
+	}
 	for _, v := range pools {
-		if v.Active != 0 {
+		if v.Active != 0 && configured[v.Storage] {
 			volumes = append(volumes, map[string]any{"deviceID": v.Storage, "size": v.Total, "freeSpace": v.Avail})
 		}
 	}
 	return map[string]any{"name": p.cfg.Node, "os": "Proxmox VE", "version": info.Version, "logicalCPU": info.CPUInfo.CPUs, "cpuUse": math.Round(info.CPU*1000) / 10, "memory": info.Memory.Total, "freeMemory": info.Memory.Free, "uptime": info.Uptime, "allocatedCPU": cpu, "allocatedMemory": memory, "running": running, "instances": len(stats), "volumes": volumes, "allocations": allocations, "assignedMemory": assigned, "offMemory": off}, nil
 }
-func (p *Provider) storage(ctx context.Context) (any, error) {
-	var pools []pool
-	if e := p.read(ctx, "storage", &pools, true); e != nil {
-		return nil, e
-	}
-	rows := []any{}
-	allocated := map[string]uint64{}
-	used := map[string]uint64{}
-	var stats []stat
-	if err := p.read(ctx, "qemu", &stats, true); err != nil {
-		return nil, err
-	}
-	present := map[int]bool{}
-	for _, s := range stats {
-		present[s.VMID] = true
-	}
-	for _, m := range p.allMachines() {
-		if !present[m.VMID] {
-			continue
-		}
-		c, e := p.machineConfig(ctx, m, true)
-		if e != nil {
-			return nil, e
-		}
-		for _, d := range p.measured(m, c, stat{}).Disks {
-			name, _, _ := strings.Cut(d.Path, ":")
-			allocated[name] += d.Size
-			used[name] += d.FileSize
-		}
-	}
-	sort.Slice(pools, func(i, j int) bool { return pools[i].Storage < pools[j].Storage })
-	for _, v := range pools {
-		if v.Active != 0 {
-			rows = append(rows, map[string]any{"provisionable": p.cfg.Provision != nil && v.Storage == p.cfg.Provision.Store, "poolId": stableID(v.Storage), "poolName": v.Storage, "path": v.Storage + ":", "volume": v.Storage, "size": v.Total, "used": used[v.Storage], "free": v.Avail, "available": v.Avail, "allocated": allocated[v.Storage], "content": v.Content})
-		}
-	}
-	return rows, nil
-}
+
 func (p *Provider) current(ctx context.Context, m Machine) (hyperv.Observed, error) {
 	return p.sample(ctx, m, false)
 }

@@ -145,13 +145,12 @@ func runPVE(parent context.Context, dir, cfg, guestPath string, log func(error))
 			}
 		}()
 	}
-	if err = hypervpanel.RegisterPVE(manager, s); err != nil {
+	if err = hypervpanel.RegisterPVE(manager, s, cfg, dir); err != nil {
 		return err
 	}
 	panelServer := &panel.Server{Manager: manager, Gate: panel.NewGate("", ""), Shutdown: func() {}}
-	if s.Router != nil {
-		panelServer.RouterUI = http.HandlerFunc(s.RouterUI)
-	}
+	panelServer.RouterUI = http.HandlerFunc(s.RouterUI)
+	panelServer.PVEUI = pve.NewWebProxy()
 	server := panelServer.TrustedEngine(panelweb.Assets())
 	bridge := &panel.Bridge{}
 	remote := client.Remote(ctx, state, s.DialRemote)

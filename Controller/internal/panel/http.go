@@ -24,6 +24,7 @@ type Server struct {
 	Gate     *Gate
 	Debug    bool
 	RouterUI http.Handler
+	PVEUI    http.Handler
 	Shutdown func()
 }
 
@@ -68,6 +69,9 @@ func (s *Server) TrustedEngine(assets fs.FS) *gin.Engine {
 	})
 	if s.RouterUI != nil {
 		g.Any("/integrations/ikuai/*path", func(c *gin.Context) { s.RouterUI.ServeHTTP(c.Writer, c.Request) })
+	}
+	if s.PVEUI != nil {
+		g.Any("/integrations/pve/*path", func(c *gin.Context) { s.PVEUI.ServeHTTP(c.Writer, c.Request) })
 	}
 	s.presentationMedia(g)
 	fileServer := http.FileServer(http.FS(assets))

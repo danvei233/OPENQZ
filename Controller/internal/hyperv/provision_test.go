@@ -109,9 +109,9 @@ func (p *provisionPlatform) Execute(_ context.Context, action string, input any)
 		return marshal(map[string]uint64{"instances": 1, "logicalCPU": 64, "memory": 128 << 30, "allocatedCPU": 2, "allocatedMemory": 2 << 30}), nil
 	case "storage.inspect":
 		request := input.(map[string]any)
-		locations := []storageLocation{}
+		locations := []StorageLocation{}
 		for _, path := range request["paths"].([]string) {
-			locations = append(locations, storageLocation{Path: path, Volume: "same-volume", Size: 100 << 30, Free: 50 << 30})
+			locations = append(locations, StorageLocation{Path: path, Volume: "same-volume", Size: 100 << 30, Free: 50 << 30})
 		}
 		return marshal(map[string]any{"locations": locations, "used": map[string]uint64{}}), nil
 	case "instance.create":
@@ -149,6 +149,9 @@ func TestFailedAllocationRebuildChecksOwnershipAndStopsOnCleanupFailure(t *testi
 	ctx := context.Background()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "linux-guest.vhdx"), []byte("image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "linux-guest.vhdx.meta.json"), []byte(`{"systemId":"debian12","displayName":"Debian 12","guestOs":"linux","generation":2,"virtualSize":21474836480}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	s.Config.MediaRoots = []string{root}
@@ -267,6 +270,23 @@ func TestDeleteRequiresOwnedRecord(t *testing.T) {
 	_, err := s.Execute(context.Background(), Request{Action: "instance.delete", InstanceID: 100, TaskID: 30, Params: marshal(DeleteParams{DeleteStorage: true})})
 	if err == nil || len(platform.calls) != 0 {
 		t.Fatalf("configured existing VM reached native deletion: %v %+v", err, platform.calls)
+	}
+}
+
+func TestPVEPlacementDoesNotSpendFreeSpaceTwice(t *testing.T) {
+	s := Service{Config: Config{VSOCK: map[string]string{}, StoragePools: []StoragePool{{ID: 1, Kind: "system"}, {ID: 2, Kind: "data"}}}}
+	spec := CreateParams{StoragePoolID: 1, SystemBytes: 30 << 30, DataBytes: 35 << 30}
+	rows := []StorageLocation{
+		{Kind: "system", PoolID: 1, Device: "shared", Path: "os", Free: 70 << 30, Reserve: 10 << 30, Available: 60 << 30},
+		{Kind: "data", PoolID: 2, Device: "shared", Path: "data1", Free: 70 << 30, Available: 70 << 30},
+	}
+	if _, _, err := s.chooseStorage(rows, spec); err == nil {
+		t.Fatal("two directories exceeded shared physical capacity")
+	}
+	rows = append(rows, StorageLocation{Kind: "data", PoolID: 2, Device: "other", Path: "data2", Free: 40 << 30, Available: 40 << 30})
+	system, data, err := s.chooseStorage(rows, spec)
+	if err != nil || system.Path != "os" || data != "data2" {
+		t.Fatalf("alternate device: %+v %q %v", system, data, err)
 	}
 }
 func TestProvisioningPersistsDistinctNATAndVPCNetworks(t *testing.T) {

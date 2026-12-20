@@ -138,7 +138,7 @@ function mount(root, api, settings, editing) {
     editing,
     refreshing: false,
     call(name, input = {}) {
-      if (['settings', 'saveSettings', 'testRouter', 'startOperation', 'operationStatus'].includes(name)) return hostAPI.call(name, input);
+      if (['settings', 'saveSettings', 'listMediaMeta', 'saveMediaMeta', 'testRouter', 'startOperation', 'operationStatus'].includes(name)) return hostAPI.call(name, input);
       const { instanceId, ...params } = input;
       if (api.refreshing) params.refresh = true;
       return hostAPI.call('pageQuery', { operation: name, instanceId: instanceId == null ? '' : String(instanceId), params });
@@ -257,7 +257,7 @@ async function renderStorage(root, api) {
   const summary = card(root, '存储池容量');
   await loadInto(summary, async () => {
     const [locations, settings] = await Promise.all([api.call('listStoragePools'), api.call('settings')]);
-    const pools = settings.platform === 'pve' ? (locations || []).map(row => ({ id: row.poolId, name: row.poolName, reserveBytes: 0 })) : settings.storagePools || [];
+    const pools = settings.storagePools || [];
     for (const pool of pools) {
       const panel = card(root, pool.name);
       const rows = (locations || []).filter(row => String(row.poolId) === String(pool.id));
@@ -270,7 +270,7 @@ async function renderStorage(root, api) {
         directories.append(directory);
       }
       if (rows.length) panel.append(directories);
-      if (pool.limitBytes) capacity(panel, '存储池限额', rows.reduce((sum,row)=>sum+Number(row.used || 0),0), Number(pool.limitBytes), '各目录池文件占用合计');
+      if (pool.limitBytes) capacity(panel, '存储池限额', rows.reduce((sum,row)=>sum+Number(row.allocated || 0),0), Number(pool.limitBytes), '各目录已分配容量合计');
       panel.append(node('p', `容量限额 ${pool.limitBytes ? bytes(pool.limitBytes) : '按物理可用空间'} · 预留 ${bytes(pool.reserveBytes)}`));
     }
     const metrics = node('div', null, 'metrics');
@@ -279,7 +279,7 @@ async function renderStorage(root, api) {
     const totalLimit = pools.reduce((total, pool) => total + Number(pool.limitBytes || 0), 0);
     metric(metrics, '容量限额合计', totalLimit ? bytes(totalLimit) : '按物理容量');
     summary.append(metrics);
-    if (!pools.length) summary.append(node('p', '请进入设置添加存储池和目录。'));
+    if (!pools.length) summary.append(node('p', '请进入宿主机设置 → 存储池，添加池和目录。'));
   });
   const disks = card(root, '虚拟磁盘分配与性能限制');
   await loadInto(disks, async () => {
@@ -446,7 +446,12 @@ async function renderProtection(root, api) {
 
 async function hostSettings(root, api) {
   const value = await api.call('readPageSettings');
-  for (const [key, title] of [['host','宿主机资源限额'],['network','线路与地址池'],['storage','存储池'],['port-mapping','端口映射与网络灾备'],['media','ISO 与系统模板'],['backup','备份'],['snapshot','快照']]) {
+  const sections = [['host', '宿主机资源限额']];
+  if (value.platform !== 'pve' || value.networkEditable) sections.push(['network', '线路与地址池']);
+  sections.push(['storage','存储池'],['port-mapping','端口映射与网络灾备'],['media','ISO 与系统模板']);
+  if (value.platform !== 'pve') sections.push(['backup','备份']);
+  sections.push(['snapshot','快照']);
+  for (const [key, title] of sections) {
     const group = node('details');
     group.open = key === 'host';
     group.append(node('summary', title));
@@ -457,6 +462,184 @@ async function hostSettings(root, api) {
   }
 }
 
+function quotaFields(form, value, api) {
+  const grid = node('div', null, 'form-grid');
+  const usage = node('div', null, 'metrics');
+  form.append(usage, grid);
+  const instances = field(grid, '最大实例数', value.instances, 'number');
+  const cpu = field(grid, '最大分配核心数', value.cpu, 'number');
+  const gib = 1073741824;
+  const memory = field(grid, '最大分配内存（GiB）', value.memoryBytes ? Number(value.memoryBytes) / gib : '', 'number');
+  memory.step = 'any';
+  const initialMemory = memory.value;
+  instances.placeholder = '不限制台数';
+  cpu.placeholder = '按逻辑核心数';
+  memory.placeholder = '按物理内存';
+  form.append(node('small', '开通时，留空按输入框提示使用默认值；填 0 表示该项上限为 0。已关机的虚拟机也计入分配量。降低限额不会关停现有实例。'));
+  let revision = 0;
+  async function refresh() {
+    const current = ++revision;
+    try {
+      const data = await api.call('capacity');
+      if (current !== revision) return;
+      usage.replaceChildren();
+      for (const [label, row, unit] of [['实例', data.instances, '台'], ['CPU', data.cpu, '核'], ['内存', data.memoryBytes, 'GiB']]) {
+        const format = n => unit === 'GiB' ? (n / gib).toLocaleString('zh-CN', {maximumFractionDigits:2}) + ' GiB' : n + ' ' + unit;
+        const box = node('div', null, 'metric');
+        box.append(node('span', label + (row.physical == null ? '' : ' · 物理 ' + format(row.physical))),
+          node('strong', '已分配 ' + format(row.allocated)),
+          node('small', row.effectiveLimit == null ? '未设上限' : '当前上限 ' + format(row.effectiveLimit)));
+        usage.append(box);
+      }
+    } catch (error) {
+      if (current === revision) usage.replaceChildren(node('span', '用量读取失败：' + error.message), button('重试', refresh));
+    }
+  }
+  void refresh();
+  return { refresh, read() {
+    let memoryBytes = value.memoryBytes || '';
+    if (memory.value !== initialMemory) {
+      const size = Math.round(memory.valueAsNumber * gib);
+      if (memory.value && (!Number.isSafeInteger(size) || (size === 0 && memory.valueAsNumber > 0))) throw new Error('内存数值超出可用范围');
+      memoryBytes = memory.value ? String(size) : '';
+    }
+    return {instances: instances.value, cpu: cpu.value, memoryBytes};
+  }};
+}
+
+function pveProvisionSettings(form, value) {
+  const panel = card(form, '实例开通');
+  const provision = value.provision || {};
+  const grid = node('div', null, 'form-grid');
+  panel.append(grid);
+  const first = field(grid, '起始 VMID', provision.first, 'number');
+  const last = field(grid, '结束 VMID', provision.last, 'number');
+  for (const input of [first, last]) { input.min = '100'; input.max = '999999999'; input.required = Boolean(value.provision); }
+  const models = ['kvm64', 'x86-64-v2', 'x86-64-v2-AES', 'x86-64-v3', 'x86-64-v4', 'host'];
+  const cpu = choice(grid, 'CPU 型号', [['','默认'], ...models.map(m => [m,m])], provision.cpuModel || '');
+  panel.append(node('p', '开通需要 VMID 范围和 QCOW2 模板目录。系统盘和数据盘按用途分配，备份也在下方配置。磁盘快照跟随原盘，快照池用于内存状态。'));
+  return () => ({first:Number(first.value), last:Number(last.value), cpuModel:cpu.value});
+}
+
+function pvePortSettings(form, value, api) {
+  const current = value.forwarding || {};
+  const panel = card(form, 'NAT 网桥');
+  const bridges = (value.networks || []).filter(n => n.role !== 'nat').map(n => [n.switch,n.switch]);
+  if (current.bridge && !bridges.some(([id]) => id === current.bridge)) bridges.push([current.bridge,current.bridge]);
+  const bridge = choice(panel, '网桥', bridges, current.bridge);
+  bridge.disabled = Boolean(current.bridge);
+  bridge.required = true;
+  const natPool = field(panel, '默认 NAT 地址池（CIDR）', current.natPool);
+  natPool.required = true;
+  panel.append(node('p', '线路已配置地址池时，优先使用线路设置。已绑定的网桥不能在线更换。'));
+  const readPorts = portSettings(form, {...value, ...current}, api);
+  return () => ({...readPorts(), bridge: bridge.value, natPool: natPool.value.trim()});
+}
+
+const mediaTypes = [['windows','Windows'],['linux','Linux'],['debian','Debian'],['ubuntu','Ubuntu'],['centos','CentOS'],['almalinux','AlmaLinux'],['rocky','Rocky Linux'],['other','其他系统 / 工具']];
+const mediaStates = {ready:'已识别', missing:'无 meta', incomplete:'待补录', invalid:'文件异常', duplicate:'指纹重复'};
+const lines = input => input.value.split('\n').map(line => line.trim()).filter(Boolean);
+
+function editMeta(container, file, api, refresh) {
+  const edit = node('form');
+  edit.style.cssText = 'display:grid;gap:14px';
+  container.replaceChildren(edit);
+  const panel = card(edit, (file.relativePath || file.name) + '.meta.json');
+  panel.append(node('p', file.root), node('p','同一系统跨节点复用指纹符。改显示名保留编号，改指纹符会改变镜像身份。'));
+  const grid = node('div',null,'form-grid');
+  panel.append(grid);
+  const display = field(grid, '显示名称', file.displayName);
+  const os = choice(grid, '系统类型', [['','请选择'], ...mediaTypes], file.osType || file.guestOs || '');
+  const fingerprint = field(grid, '指纹符', file.systemId);
+  fingerprint.placeholder = 'WIN11-ac1bf6';
+  for (const control of [display,os,fingerprint]) control.required = true;
+  let generation, size;
+  if (file.kind === 'image') {
+    generation = choice(grid,'启动代数',[['','请选择'],['1','一代 · BIOS'],['2','二代 · UEFI']],file.generation || '');
+    size = field(grid,'虚拟磁盘容量（GiB）',file.virtualSize ? file.virtualSize / 1073741824 : '', 'number');
+    generation.required = size.required = true;
+    size.step = 'any';
+    size.min = String(1 / 1073741824);
+  }
+  const tags = field(panel, '标签（可选，每行一个）', (file.tags || []).join('\n'), 'textarea');
+  const result = node('p');
+  result.setAttribute('role','status');
+  const controls = node('div',null,'toolbar');
+  const save = node('button','保存 meta','primary');
+  save.type = 'button';
+  const cancel = button('取消', () => container.replaceChildren());
+  controls.append(save,cancel);
+  edit.append(controls,result);
+  // The plugin iframe permits scripts but deliberately forbids native forms.
+  edit.onsubmit = e => e.preventDefault();
+  save.onclick = async () => {
+    if (save.disabled || !edit.reportValidity()) return;
+    save.disabled = cancel.disabled = true;
+    result.textContent = '正在写入…';
+    try {
+      await api.call('saveMediaMeta', {
+        ref:file.ref, version:file.version, displayName:display.value.trim(), systemId:fingerprint.value.trim(),
+        guestOs:['windows','other'].includes(os.value) ? os.value : 'linux', osType:os.value,
+        generation:generation ? Number(generation.value) : 0,
+        virtualSize:size ? Math.round(Number(size.value) * 1073741824) : 0, tags:lines(tags),
+      });
+      await refresh('已保存 ' + file.name + '.meta.json');
+    } catch (error) { result.textContent = error.message; }
+    finally { save.disabled = cancel.disabled = false; }
+  };
+  display.focus();
+}
+
+function mediaSettings(form, value, api) {
+  const pve = value.platform === 'pve';
+  const panel = card(form, '镜像目录');
+  const paths = field(panel, pve ? 'QCOW2 模板目录（每行一个）' : '目录（每行一个）',
+    ((pve ? value.templateRoots : value.mediaRoots) || []).join('\n'), 'textarea');
+  const isoStores = new Map(Object.entries(value.iso || {}).map(([id,path]) => [path,id]));
+  for (const store of value.stores || []) {
+    if (store.content && !store.content.split(',').includes('iso')) continue;
+    const path = store.path.replace(/\/+$/, '') + '/template/iso';
+    if (!isoStores.has(path)) isoStores.set(path,store.name);
+  }
+  const discs = pve && field(panel,'ISO 目录（每行一个）',Object.values(value.iso || {}).join('\n'),'textarea');
+  if (discs) discs.placeholder = '/var/lib/vz/template/iso';
+  panel.append(node('p','每个镜像只读取同目录的完整文件名加 .meta.json。缺失、无效或指纹重复的镜像不可用于开通或重装。'));
+  const list = node('div');
+  list.style.cssText = 'display:grid;gap:18px;margin-top:18px';
+  form.after(list);
+  const refresh = async message => {
+    list.replaceChildren();
+    if (message) list.append(node('p',message));
+    await loadInto(list, async () => {
+      const files = await api.call('listMediaMeta') || [];
+      for (const [kind,title] of [['image',pve ? '系统模板 · QCOW2' : '系统模板 · VHD / VHDX'], ['iso','安装光盘 · ISO']]) {
+        const box = card(list,title);
+        const editor = node('div');
+        table(box,['文件','显示名称','系统类型','指纹符','状态','操作'],files.filter(x => x.kind === kind).map(x => {
+          const name = node('span',x.relativePath || x.name);
+          name.title = x.root || '';
+          const action = button(x.status === 'ready' ? '编辑 meta' : '补录 meta', () => editMeta(editor,x,api,refresh));
+          action.disabled = !x.version;
+          const type = mediaTypes.find(([id]) => id === (x.osType || x.guestOs));
+          return [name,x.displayName || '—',type?.[1] || '—',x.systemId || '—',[mediaStates[x.status],x.reason].filter(Boolean), action];
+        }));
+        box.append(editor);
+      }
+    });
+  };
+  const read = () => {
+    if (!pve) return {mediaRoots:lines(paths)};
+    const iso = {};
+    for (const path of lines(discs)) {
+      const store = isoStores.get(path);
+      if (!store) throw new Error('请填写已注册 PVE 目录存储的 template/iso 路径：' + path);
+      iso[store] = path;
+    }
+    return {templateRoots:lines(paths),iso};
+  };
+  return {read, refresh};
+}
+
 async function renderSettings(root, api, sectionKey = section, current) {
   const section = sectionKey;
   const value = current || await api.call('settings');
@@ -464,26 +647,28 @@ async function renderSettings(root, api, sectionKey = section, current) {
   form.style.cssText = 'display:grid;gap:18px';
   root.append(form);
   let read;
+  let refresh;
+  const pve = value.platform === 'pve';
   if (section === 'host') {
-    const grid = node('div',null,'form-grid');
-    form.append(grid);
-    const entries = [['instances','最大实例数'],['cpu','最大分配核心数'],['memoryBytes','最大分配内存（字节）']].map(([key,label]) => [key,field(grid,label,value[key],'number')]);
-    read = () => Object.fromEntries(entries.map(([key,input]) => [key,input.value]));
+    ({read, refresh} = quotaFields(form, value, api));
   }
-  if (section === 'port-mapping') read = portSettings(form, value, api);
+  if (section === 'port-mapping') read = pve ? pvePortSettings(form, value, api) : portSettings(form, value, api);
   if (section === 'storage') read = storageSettings(form, value, api);
   if (section === 'network') read = networkSettings(form, value);
   if (section === 'snapshot') {
     const panel = card(form, '快照默认设置');
-    const consistency = choice(panel, '默认一致性', [['application', '应用一致性'], ['standard', '标准快照']], value.snapshotConsistency || 'application');
-    read = () => ({ snapshotConsistency: consistency.value });
+    if (pve) {
+      const vmState = field(panel, '运行时保存内存状态', value.snapshotVMState, 'checkbox');
+      panel.append(node('p', '仅在虚拟机运行时生效。保存内存会增加快照耗时和空间占用。'));
+      read = () => ({snapshotVMState: vmState.checked});
+    } else {
+      const consistency = choice(panel, '默认一致性', [['application', '应用一致性'], ['standard', '标准快照']], value.snapshotConsistency || 'application');
+      read = () => ({ snapshotConsistency: consistency.value });
+    }
   }
   if (section === 'media') {
-    const panel = card(form, '镜像目录');
-    const paths = field(panel, '目录（每行一个）', (value.mediaRoots || []).join('\n'), 'textarea');
-    const owners={...value.mediaOwners}; const catalog=await api.call('listMedia');
-    for(const [kind,title] of [['image',typeof pveMode==='undefined'?'系统模板 · VHD / VHDX':'系统模板 · QCOW2'],['iso','安装光盘 · ISO']]){const box=card(form,title);table(box,['文件','当前系统','系统归属'],(catalog.items||[]).filter(x=>x.kind===kind).map(x=>{const cell=node('div');const pick=choice(cell,'归属',[['','自动（meta 标签优先，其次文件名）'],['windows','Windows'],['linux','Linux'],['other','其他系统 / 工具']],owners[x.ref]||'');pick.onchange=()=>{if(pick.value)owners[x.ref]=pick.value;else delete owners[x.ref]};return [x.name,x.guestOs||'待指定',cell]}));}
-    read = () => ({ mediaOwners:owners,mediaRoots: paths.value.split('\n').map(path => path.trim()).filter(Boolean) });
+    ({read, refresh} = mediaSettings(form, value, api));
+    void refresh();
   }
   if (['lifecycle', 'provisioning', 'guestagent', 'web-site'].includes(section)) {
     form.remove();
@@ -497,7 +682,7 @@ async function renderSettings(root, api, sectionKey = section, current) {
   }
   const status = node('p');
   status.setAttribute('role', 'status');
-  const save = node('button', '保存设置', 'primary');
+  const save = node('button', section === 'host' ? '保存资源限额' : section === 'media' ? '保存目录' : '保存设置', 'primary');
   save.type = 'submit';
   save.style.justifySelf = 'start';
   form.append(save, status);
@@ -508,6 +693,7 @@ async function renderSettings(root, api, sectionKey = section, current) {
     try {
       await api.call('saveSettings', read());
       status.textContent = '设置已保存并应用';
+      if (refresh) await refresh();
       form.querySelectorAll('input[type=password]').forEach(input => { input.value = ''; });
     } catch (error) { status.textContent = error.message; }
     finally { save.disabled = false; }
@@ -557,6 +743,7 @@ function portSettings(form, value, api) {
 }
 
 function storageSettings(form, value, api) {
+  const provision = value.platform === 'pve' ? pveProvisionSettings(form, value) : null;
   const panel = card(form, '存储池目录与限额');
   const rows = node('div');
   rows.style.cssText = 'display:grid;gap:16px';
@@ -575,6 +762,7 @@ function storageSettings(form, value, api) {
     reserve.step = 'any';
     const paths = field(editor, '目录（每行一个，可配置多个）', (pool.locations || []).join('\n'), 'textarea');
     paths.required = true;
+    if (provision) paths.placeholder = '填写 PVE 目录存储的绝对路径';
     editor.append(button('移除此池', () => editor.remove()));
     editor.read = () => ({
       ...pool, kind: kind.value, name: name.value.trim(), locations: paths.value.split('\n').map(path => path.trim()).filter(Boolean),
@@ -588,6 +776,7 @@ function storageSettings(form, value, api) {
     tools.append(button(`添加${label}池`, () => add({ id: String(nextID++), kind, name: label, locations: [] })));
   }
   panel.append(tools);
+  if (provision) return () => ({...provision(),storagePools:Array.from(rows.children, row => row.read())});
   const scan = card(form, '扫描宿主机磁盘');
   scan.append(node('p', '从现有磁盘目录中选择存储位置。扫描会返回卷容量和已识别目录。'));
   const scanResults = node('div', null, 'pool-scan-list');
@@ -709,12 +898,12 @@ async function renderProvisioning(root, api) {
     const memory = field(form, '内存（GiB）', 2, 'number'); memory.min = '1'; memory.required = true;
     const system = field(form, '系统盘（GiB）', 40, 'number'); system.min = '1'; system.required = true;
     const data = field(form, '数据盘（GiB）', 0, 'number');
-    const template = choice(form, value.platform==='pve'?'系统模板（QCOW2）':'系统模板（VHD / VHDX）', [['', '创建空白系统盘'], ...(catalog.items || []).filter(item => item.kind === 'image' && item.id).map(item => [item.id, `${item.name} · ${bytes(item.size)}`])]);
-    const pool = choice(form, '存储池', (value.storagePools || []).filter(pool => !pool.kind || ['system', 'data'].includes(pool.kind)).map(pool => [pool.id, pool.name])); pool.required = true;
+    const template = choice(form, value.platform==='pve'?'系统模板（QCOW2）':'系统模板（VHD / VHDX）', [['', '创建空白系统盘'], ...(catalog.items || []).filter(item => item.kind === 'image' && item.id).map(item => [item.id, `${item.displayName || item.name} · ${bytes(item.size)}`])]);
+    const pool = choice(form, '存储池', (value.storagePools || []).filter(pool => !pool.kind || pool.kind === 'system').map(pool => [pool.id, pool.name])); pool.required = true;
     const network = choice(form, '网络', [['0', '暂不添加网卡'], ...(value.networks || []).map(item => [item.id, item.name])]);
     const generation = choice(form, value.platform==='pve'?'固件':'Hyper-V 代数', value.platform==='pve' ? [['1','SeaBIOS'],['2','UEFI']] : [['2', '第二代'], ['1', '第一代']]);
     const os = choice(form, '来宾系统', [['linux', 'Linux'], ['windows', 'Windows']]);
-    const updateTemplates=()=>{template.replaceChildren(new Option('创建空白系统盘','')); for(const item of catalog.items||[])if(item.kind==='image'&&item.id&&item.guestOs===os.value)template.add(new Option(item.name+' · '+bytes(item.size),item.id));};const applyTemplate=()=>{const item=(catalog.items||[]).find(i=>String(i.id)===template.value);generation.disabled=!!item?.generation;if(item?.generation)generation.value=String(item.generation);system.min=String(Math.max(1,Math.ceil((item?.virtualSize||0)/1073741824)));system.value=String(Math.max(Number(system.value),Number(system.min)))};os.onchange=()=>{updateTemplates();applyTemplate()};template.onchange=applyTemplate;updateTemplates();
+    const updateTemplates=()=>{template.replaceChildren(new Option('创建空白系统盘','')); for(const item of catalog.items||[])if(item.kind==='image'&&item.id&&item.guestOs===os.value)template.add(new Option((item.displayName || item.name)+' · '+bytes(item.size),item.id));};const applyTemplate=()=>{const item=(catalog.items||[]).find(i=>String(i.id)===template.value);generation.disabled=!!item?.generation;if(item?.generation)generation.value=String(item.generation);system.min=String(Math.max(1,Math.ceil((item?.virtualSize||0)/1073741824)));system.value=String(Math.max(Number(system.value),Number(system.min)))};os.onchange=()=>{updateTemplates();applyTemplate()};template.onchange=applyTemplate;updateTemplates();
     const start=choice(form,'创建后电源状态',[['on','立即开机'],['off','保持关机']]);
     const status = node('p', null, 'notice'); status.setAttribute('role', 'status');
     const create = node('button', '创建虚拟机', 'primary'); create.type = 'button';
@@ -736,12 +925,12 @@ async function renderMedia(root, api) {
   const panel = card(root, '镜像目录');
   await loadInto(panel, async () => {
     const catalog = await api.call('listMedia');
-    for(const [kind,title] of [['image',typeof pveMode==='undefined'?'系统模板 · VHD / VHDX':'系统模板 · QCOW2'],['iso','安装光盘 · ISO']])table(card(panel,title), ['镜像','系统归属','大小','更新时间'], (catalog.items||[]).filter(x=>x.kind===kind).map(item=>[item.name,item.guestOs||'待指定',bytes(item.size),new Date(item.modifiedAt).toLocaleString()]));
+    for(const [kind,title] of [['image',typeof pveMode==='undefined'?'系统模板 · VHD / VHDX':'系统模板 · QCOW2'],['iso','安装光盘 · ISO']])table(card(panel,title), ['镜像','系统归属','大小','更新时间'], (catalog.items||[]).filter(x=>x.kind===kind).map(item=>[item.displayName || item.name,item.osType || item.guestOs||'待指定',bytes(item.size),new Date(item.modifiedAt).toLocaleString()]));
     if (!api.editing) return;
     const machines = await api.call('listInstances') || [];
     const form = node('div', null, 'form-grid');
     const picker = choice(form, '虚拟机', machines.map(vm => [vm.id, vm.name]));
-    const media = choice(form, '光盘镜像', [['', '弹出光盘'], ...(catalog.items || []).filter(item => item.kind === 'iso' && item.id).map(item => [item.id, item.name])]);
+    const media = choice(form, '光盘镜像', [['', '弹出光盘'], ...(catalog.items || []).filter(item => item.kind === 'iso' && item.id).map(item => [item.id, item.displayName || item.name])]);
     const status = node('p', null, 'notice');
     panel.append(form, button('应用光盘挂载', () => operation(api, 'setMountedMedia', picker.value, media.value ? { mediaId: media.value } : {}, status)), status);
   });
@@ -814,12 +1003,13 @@ async function renderWeb(root, api) {
     const picker = choice(form, '虚拟机', [['', '请选择虚拟机'], ...machines.map(vm => [vm.id, vm.name])]); picker.required = true;
     const name = field(form, '网站域名 / TCP 服务名称'); name.required = true; name.maxLength = 253;
     const mode = choice(form, '转发方式', [['web', '网站 · HTTP 80 + HTTPS 443'], ['tcp', '自定义 TCP 端口']]);
+    const legacyPair = new Option('双端口直连 · 80 + 443', 'pair');
     const guestPort = field(form, '来宾 TCP 端口', 80, 'number');
     const hostPort = field(form, '母机端口 → HTTP / TCP', 80, 'number');
     const https = field(form, '母机端口 → HTTPS 443', 443, 'number');
     const sync = () => {
-      const dual = mode.value === 'web';
-      name.placeholder = dual ? 'www.example.com' : '服务名称';
+      const dual = mode.value !== 'tcp';
+      name.placeholder = mode.value === 'web' ? 'www.example.com' : '服务名称';
       guestPort.disabled = dual;
       if (dual) guestPort.value = '80';
       https.disabled = !dual;
@@ -829,7 +1019,25 @@ async function renderWeb(root, api) {
     sync();
     [guestPort, hostPort, https].forEach(input => { input.required = true; input.min = '1'; input.max = '65535'; });
     const status = node('p', null, 'notice');
+    status.setAttribute('role', 'status');
     const records = node('div');
+    let editing;
+    const cancel = button('取消编辑', () => edit());
+    function edit(row) {
+      editing = row;
+      const paired = row?.httpsHostPort && !row.domain;
+      if (paired) mode.append(legacyPair);
+      else legacyPair.remove();
+      mode.value = paired ? 'pair' : row && !row.domain ? 'tcp' : 'web';
+      name.value = row?.domain || row?.name || '';
+      guestPort.value = row?.guestPort || 80;
+      hostPort.value = row?.hostPort || 80;
+      https.value = row?.httpsHostPort || 443;
+      sync();
+      cancel.hidden = !row;
+      submit.textContent = row ? '保存修改' : '添加转发';
+      if (row) name.focus();
+    }
     const refresh = async () => {
       records.replaceChildren();
       if (!picker.value) return;
@@ -837,15 +1045,33 @@ async function renderWeb(root, api) {
         const selected = picker.value;
         const rows = await api.call('listWebForwards', { instanceId: selected }) || [];
         if (selected !== picker.value) return;
-        table(records, ['名称', '来宾端口', '母机端口', '状态', '操作'], rows.map(row => [row.name, ...ports(row), row.lastError || '已启用', confirmed('移除', () => operation(api, 'deleteWebForward', selected, { id: row.id }, status, refresh))]));
+        table(records, ['域名 / 服务', '来宾端口', '母机端口', '状态', '操作'], rows.map(row => [
+          row.domain || row.name, ...ports(row), row.lastError || '已启用', actions([
+            button('编辑', () => edit(row)),
+            confirmed('移除', () => operation(api, 'deleteWebForward', selected, { id: row.id }, status, () => {
+              if (editing?.id === row.id) edit();
+              return refresh();
+            })),
+          ]),
+        ]));
       });
     };
-    picker.onchange = refresh;
-    const create = button('添加转发', async () => {
+    picker.onchange = () => { edit(); void refresh(); };
+    const submit = button('添加转发', async () => {
       if (!form.reportValidity()) return;
-      await operation(api, 'createWebForward', picker.value, { name: name.value.trim(), guestPort: Number(guestPort.value), hostPort: Number(hostPort.value), ...(mode.value === 'web' ? { domain: name.value.trim(), httpsHostPort: Number(https.value) } : {}) }, status, refresh);
+      const selected = picker.value, current = editing;
+      const params = { name: name.value.trim(), guestPort: Number(guestPort.value), hostPort: Number(hostPort.value) };
+      if (current) params.id = current.id;
+      if (mode.value === 'web') params.domain = params.name;
+      if (mode.value !== 'tcp') params.httpsHostPort = Number(https.value);
+      await operation(api, current ? 'updateWebForward' : 'createWebForward', selected, params, status, () => {
+        if (selected !== picker.value) return;
+        if (current === editing) edit();
+        return refresh();
+      });
     });
-    form.onsubmit = event => { event.preventDefault(); void create.onclick(); };
-    panel.append(form, actions([create, button('刷新规则', refresh)]), status, records);
+    edit();
+    form.onsubmit = event => { event.preventDefault(); void submit.onclick(); };
+    panel.append(form, actions([submit, cancel, button('刷新规则', refresh)]), status, records);
   });
 }

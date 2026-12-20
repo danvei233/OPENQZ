@@ -1,9 +1,10 @@
 #!/bin/bash
-# Usage: inject-debian.sh SOURCE.qcow2 PAYLOAD_DIR OUTPUT-guest.qcow2
+# Usage: inject-debian.sh SOURCE.qcow2 PAYLOAD_DIR OUTPUT-guest.qcow2 DISPLAY_NAME SYSTEM_ID
 # Only the Debian MBR / one ext4 partition layout validated on GMK is supported.
 set -euo pipefail
 umask 077
-[[ $# == 3 && $EUID == 0 ]] || { echo '请以 root 指定源镜像、Guest 程序目录和目标镜像' >&2; exit 2; }
+[[ $# == 5 && $EUID == 0 ]] || { echo '用法：bash inject-debian.sh 源.qcow2 payload 目标-guest.qcow2 显示名称 系统指纹' >&2; exit 2; }
+[[ $4 =~ [^[:space:]] && ! $4 =~ [[:cntrl:]] && $5 =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo '显示名称或系统指纹无效' >&2; exit 2; }
 src=$(realpath -e -- "$1")
 payload=$(realpath -e -- "$2")
 out=$(realpath -m -- "$3")
@@ -71,6 +72,9 @@ losetup -d "$loop"
 loop=''
 qemu-img convert -f raw -O qcow2 base.raw output.qcow2
 qemu-img check output.qcow2
-printf '{"guestOs":"linux","generation":1,"virtualSize":%s}\n' "$(stat -c %s base.raw)" > output.meta.json
+python3 -c '
+import json,os,sys
+print(json.dumps(dict(guestOs="linux",displayName=sys.argv[1].strip(),systemId=sys.argv[2],
+                      generation=1,virtualSize=os.stat("base.raw").st_size)))' "$4" "$5" > output.meta.json
 ln output.meta.json "$out.meta.json"
 ln output.qcow2 "$out"

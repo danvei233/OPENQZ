@@ -63,6 +63,7 @@ func TestSitesShareListenersAndRoutePerRequest(t *testing.T) {
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}}
 	defer client.CloseIdleConnections()
 	request := func(name string, status int) {
+		t.Helper()
 		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/a?x=1", a.HostPort), nil)
 		req.Host = name + ":80"
 		req.Header.Set("X-Forwarded-For", "spoof")
@@ -73,7 +74,8 @@ func TestSitesShareListenersAndRoutePerRequest(t *testing.T) {
 		defer res.Body.Close()
 		raw, _ := io.ReadAll(res.Body)
 		if res.StatusCode != status || status == 200 && string(raw) != webDomain(name)+" "+req.Host+" /a?x=1" {
-			t.Fatalf("%d %s", res.StatusCode, raw)
+			target, _ := gateway.ports[a.HostPort].lookup(webDomain(name))
+			t.Fatalf("%s via %s: %d %s", name, target.addr, res.StatusCode, raw)
 		}
 	}
 	request("OnE.test", 200)
@@ -100,11 +102,40 @@ func TestSitesShareListenersAndRoutePerRequest(t *testing.T) {
 			t.Fatal(string(raw))
 		}
 	}
-	gateway.remove(a)
+	occupied := reserve()
+	edited := a
+	edited.HTTPSHostPort = uint16(occupied.Addr().(*net.TCPAddr).Port)
+	if gateway.publish(ctx, edited, 1, 2) == nil {
+		t.Fatal("existing service was displaced")
+	}
+	gateway.removeExcept(edited, a)
+	request("one.test", 200)
+	request("two.test", 200)
+	_ = occupied.Close()
+	target, ok := gateway.ports[a.HostPort].lookup(a.Domain)
+	if !ok {
+		t.Fatal("old route was lost after conflict")
+	}
+	port, err := net.ResolveTCPAddr("tcp4", target.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gateway.publish(ctx, edited, uint16(port.Port), 2); err != nil {
+		t.Fatal(err)
+	}
+	gateway.removeExcept(a, edited)
+	request("one.test", 200)
+	request("two.test", 200)
+	if _, ok := gateway.ports[a.HTTPSHostPort].lookup(a.Domain); ok {
+		t.Fatal("stale TLS route")
+	}
+	swapped := edited
+	swapped.HostPort, swapped.HTTPSHostPort = edited.HTTPSHostPort, edited.HostPort
+	gateway.removeExcept(edited, swapped)
 	request("one.test", 421)
 	request("two.test", 200)
 	gateway.remove(b)
 	if len(gateway.ports) != 0 {
-		t.Fatal("listener leak")
+		t.Fatal("rollback kept listeners bound to the wrong protocols")
 	}
 }

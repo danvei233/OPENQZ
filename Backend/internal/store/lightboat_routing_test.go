@@ -87,7 +87,7 @@ func (h *routingHub) Query(ctx context.Context, host int64, op hostwire.Operatio
 	return h.billingHub.Query(ctx, 1, op)
 }
 
-const debianMedia = `{"items":[{"id":5,"kind":"image","generation":1,"name":"debian12.5-guest.vhdx","virtualSize":32212254720,"guestOs":"linux"}]}`
+const debianMedia = `{"items":[{"id":5,"kind":"image","generation":1,"name":"debian12.5-guest.vhdx","virtualSize":32212254720,"guestOs":"linux","systemId":"debian12.5","displayName":"Debian 12.5","osType":"debian"}]}`
 
 func TestLightboatPinPublishedIDAfterRename(t *testing.T) {
 	ctx := t.Context()
@@ -97,12 +97,45 @@ func TestLightboatPinPublishedIDAfterRename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, media := range []string{h.media, strings.Replace(debianMedia, `"name":"debian12.5`, `"systemId":"debian12.5","name":"custom`, 1)} {
+	for _, media := range []string{h.media, strings.Replace(debianMedia, `"name":"debian12.5`, `"name":"custom`, 1)} {
 		h.media = media
 		data, err := svc.Execute(ctx, "mirror_image", orderForm(""))
 		if err != nil || fmt.Sprint(data.([]map[string]any)[0]["id"]) != old {
 			t.Fatalf("lost original ID %s: %v %v", old, data, err)
 		}
+	}
+}
+
+func TestLightboatAdoptsLogicalIDAndIgnoresFilenameAndGroupChanges(t *testing.T) {
+	ctx := t.Context()
+	h := &routingHub{media: debianMedia}
+	db, svc := routingFixture(t, h)
+	old, err := db.NamedBusinessID(ctx, "lightboat-template", fmt.Sprintf("%x", sha256.Sum256([]byte("debian:template/debian12.5"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(wantName string) string {
+		t.Helper()
+		data, err := svc.Execute(ctx, "mirror_image", orderForm(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := data.([]map[string]any)
+		if len(rows) != 1 || rows[0]["name"] != wantName {
+			t.Fatalf("unexpected display name: %v", rows)
+		}
+		return fmt.Sprint(rows[0]["id"])
+	}
+	if got := list("Debian 12.5"); got != old {
+		t.Fatalf("old logical ID %s changed to %s", old, got)
+	}
+	h.media = strings.NewReplacer("debian12.5-guest.vhdx", "other-guest.vhdx", "Debian 12.5", "Custom label", `"osType":"debian"`, `"osType":"ubuntu"`, `"systemId":"debian12.5"`, `"systemId":"DEBIAN12.5"`).Replace(debianMedia)
+	if got := list("Custom label"); got != old {
+		t.Fatalf("presentation changed ID %s to %s", old, got)
+	}
+	h.media = strings.Replace(h.media, "DEBIAN12.5", "new-fingerprint", 1)
+	if got := list("Custom label"); got == old {
+		t.Fatalf("new fingerprint recycled ID %s", old)
 	}
 }
 
@@ -117,7 +150,7 @@ func TestLightboatManagedBalance(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			hub := &routingHub{media: debianMedia, second: strings.Replace(debianMedia, "]}", `,{"id":6,"kind":"image","generation":1,"name":"windows2022-guest.vhdx","virtualSize":32212254720,"guestOs":"windows"}]}`, 1), noPool: tc.noPool}
+			hub := &routingHub{media: debianMedia, second: strings.Replace(debianMedia, "]}", `,{"id":6,"kind":"image","generation":1,"name":"windows2022-guest.vhdx","virtualSize":32212254720,"guestOs":"windows","displayName":"Windows Server 2022","systemId":"windows2022"}]}`, 1), noPool: tc.noPool}
 			db, svc := routingFixture(t, hub)
 			if err := db.db.Create(&managedHost{ID: 2, NodeID: 32, LineID: 41, Platform: "hyperv", Name: "another", PublicKey: "second"}).Error; err != nil {
 				t.Fatal(err)
@@ -187,7 +220,7 @@ func orderForm(os string) url.Values {
 func TestLightboatReinstallOnlyLocalMedia(t *testing.T) {
 	ctx := t.Context()
 	second := strings.ReplaceAll(debianMedia, ".vhdx", ".qcow2")
-	second = strings.Replace(second, "]}", `,{"id":6,"kind":"image","generation":1,"name":"debian12.5-gpu-guest.qcow2","virtualSize":32212254720,"guestOs":"linux"}]}`, 1)
+	second = strings.Replace(second, "]}", `,{"id":6,"kind":"image","generation":1,"name":"debian12.5-gpu-guest.qcow2","virtualSize":32212254720,"guestOs":"linux","displayName":"Debian 12.5-gpu","systemId":"debian12.5-gpu"}]}`, 1)
 	hub := &routingHub{media: debianMedia, second: second}
 	db, svc := routingFixture(t, hub)
 	if err := db.db.Model(&nodeRow{}).Where("id=32").Update("type", "kvm").Error; err != nil {
@@ -341,7 +374,7 @@ func TestLegacyControllerEndpointIdentity(t *testing.T) {
 
 func TestLightboatManagedPolicy(t *testing.T) {
 	ctx := t.Context()
-	h := &routingHub{media: debianMedia, second: strings.Replace(debianMedia, "debian12.5", "custom", 1)}
+	h := &routingHub{media: debianMedia, second: strings.Replace(debianMedia, `"systemId":"debian12.5"`, `"systemId":"custom"`, 1)}
 	db, svc := routingFixture(t, h)
 	if err := db.db.Create(&managedHost{ID: 2, NodeID: 32, LineID: 41, Platform: "hyperv", Name: "another", PublicKey: "second"}).Error; err != nil {
 		t.Fatal(err)
@@ -355,7 +388,7 @@ func TestLightboatManagedPolicy(t *testing.T) {
 	if _, err := svc.Execute(ctx, "mirror_image", orderForm("")); err == nil {
 		t.Fatal("expected no common template")
 	}
-	h.media = strings.Replace(debianMedia, `"id":5`, `"id":5,"systemId":"debian12.5"`, 1)
+	h.media = debianMedia
 	h.second = strings.Replace(h.media, "debian12.5-guest", "custom-guest", 1)
 	data, err := svc.Execute(ctx, "mirror_image", orderForm(""))
 	if err != nil || len(data.([]map[string]any)) != 1 {

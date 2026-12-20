@@ -38,15 +38,47 @@ type Service struct {
 	configMu          sync.RWMutex
 }
 
-// UpdateRuntimeConfig atomically replaces the active host configuration and
-// router. Execute holds a read lock for each operation, so a settings update
-// waits for in-flight work and the next operation observes the new values.
 func (s *Service) HostID() host.ID {
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()
 	return s.Config.HostID
 }
 
+// HostConfig returns a read-only snapshot. Published slices and maps are immutable.
+func (s *Service) HostConfig() Config {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	return s.Config
+}
+
+// ApplyHostSettings serializes the provider update with Execute and network
+// policy edits. Only publish the new configuration after persistence succeeds.
+func (s *Service) ApplyHostSettings(ctx context.Context, update func(*Config, *Router) error) error {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	next, router := s.Config, s.Router
+	if err := update(&next, &router); err != nil {
+		return err
+	}
+	s.Config.Limits = next.Limits
+	s.Config.Networks, s.Config.StoragePools = next.Networks, next.StoragePools
+	s.Config.MediaRoots, s.Config.MediaOwners = next.MediaRoots, next.MediaOwners
+	s.Config.BackupRoot, s.Config.RescueIP = next.BackupRoot, next.RescueIP
+	s.Config.NATInterface, s.Config.ForwardAddress = next.NATInterface, next.ForwardAddress
+	s.Config.ForwardPortStart, s.Config.ForwardPortEnd = next.ForwardPortStart, next.ForwardPortEnd
+	s.Config.VsockPortStart, s.Config.VsockPortEnd = next.VsockPortStart, next.VsockPortEnd
+	s.Config.VsockRemoteOnly, s.Router = next.VsockRemoteOnly, router
+	s.cache.mu.Lock()
+	s.cache.value = Catalog{}
+	s.cache.mu.Unlock()
+	s.queries.invalidate()
+	return nil
+}
+
+// UpdateRuntimeConfig atomically replaces the active host configuration and router.
 func (s *Service) UpdateRuntimeConfig(config Config, router Router) {
 	s.configMu.Lock()
 	s.Config = config
@@ -107,7 +139,7 @@ func paramsInto(raw json.RawMessage, target any) error {
 }
 func actionMutation(a string) bool {
 	switch a {
-	case "firewall.create", "firewall.delete", "sync-time", "guest.grow-root", "guest.failover.set", "guest.failover.check", "web.create", "web.delete", "web.reconcile":
+	case "firewall.create", "firewall.delete", "sync-time", "guest.grow-root", "guest.failover.set", "guest.failover.check", "web.create", "web.update", "web.delete", "web.reconcile":
 		return true
 	case "instance.create", "instance.delete", "power", "update", "dvd", "boot", "disk.edit", "disk.reinstall", "snapshot.create", "snapshot.restore", "snapshot.delete", "backup.create", "backup.verify", "backup.restore", "backup.delete", "network.apply", "network.enabled", "guest.password", "nat.create", "nat.update", "nat.delete", "nat.rescue", "nat.normal":
 		return true
@@ -202,7 +234,7 @@ func (s *Service) run(ctx context.Context, b Binding, r Request) (any, error) {
 	switch r.Action {
 	case "firewall.create", "firewall.delete":
 		return s.firewall(ctx, b, r)
-	case "web.list", "web.create", "web.delete":
+	case "web.list", "web.create", "web.update", "web.delete":
 		return s.web(ctx, b, r)
 	case "web.reconcile":
 		return true, s.reconcileWeb(ctx, b)
@@ -244,6 +276,11 @@ func (s *Service) run(ctx context.Context, b Binding, r Request) (any, error) {
 	case "update", "disk.edit", "disk.reinstall", "backup.restore":
 		s.Ledger.resourcesMu.Lock()
 		defer s.Ledger.resourcesMu.Unlock()
+	case "backup.create", "snapshot.create":
+		if s.Config.VSOCK != nil {
+			s.Ledger.resourcesMu.Lock()
+			defer s.Ledger.resourcesMu.Unlock()
+		}
 	}
 	if r.Action == "host" {
 		return s.Platform.Execute(ctx, "host", nil)
@@ -265,6 +302,9 @@ func (s *Service) run(ctx context.Context, b Binding, r Request) (any, error) {
 		}
 		if s.Config.VSOCK != nil {
 			caps["platform"] = "pve"
+			if provider, ok := s.Platform.(interface{ CanProvision() bool }); ok {
+				caps["provisioning.v1"] = provider.CanProvision()
+			}
 		}
 		return caps, nil
 	}

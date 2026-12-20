@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -22,6 +24,7 @@ type panelSession struct {
 	host     int64
 	token    string
 	assetKey string
+	pveKey   string
 	origin   string
 	expires  time.Time
 }
@@ -66,8 +69,15 @@ func (s *Server) createPanelSession(c *gin.Context) {
 		return
 	}
 	assetKey := hex.EncodeToString(random)
+	// Never expose the general plugin asset key to the PVE document, or
+	// make its API reachable with an unrelated plugin's asset key.
+	if _, err = rand.Read(random); err != nil {
+		writeError(c, err)
+		return
+	}
+	pveKey := hex.EncodeToString(random)
 	path := fmt.Sprintf("/host-console/%d/", id)
-	session := panelSession{host: id, token: strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")), assetKey: assetKey, origin: origin, expires: time.Now().Add(12 * time.Hour)}
+	session := panelSession{host: id, token: strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")), assetKey: assetKey, pveKey: pveKey, origin: origin, expires: time.Now().Add(12 * time.Hour)}
 	s.panels.mu.Lock()
 	now := time.Now()
 	for k, v := range s.panels.entries {
@@ -83,12 +93,15 @@ func (s *Server) createPanelSession(c *gin.Context) {
 }
 
 type panelRequest struct {
+	AcceptGzip   bool   `json:"acceptGzip,omitempty"`
 	Method       string `json:"method"`
 	Path         string `json:"path"`
 	Query        string `json:"query,omitempty"`
 	Origin       string `json:"origin"`
 	Prefix       string `json:"prefix"`
 	ContentType  string `json:"contentType,omitempty"`
+	PVETicket    string `json:"pveTicket,omitempty"`
+	PVECSRF      string `json:"pveCSRF,omitempty"`
 	Body         []byte `json:"body,omitempty"`
 	Offset       int    `json:"offset,omitempty"`
 	UploadID     string `json:"uploadId,omitempty"`
@@ -96,6 +109,7 @@ type panelRequest struct {
 	UploadMore   bool   `json:"uploadMore,omitempty"`
 }
 type panelResponse struct {
+	Gzip   bool        `json:"gzip,omitempty"`
 	Status int         `json:"status"`
 	Header http.Header `json:"header"`
 	Body   []byte      `json:"body"`
@@ -110,9 +124,11 @@ func (s *Server) proxyPanel(c *gin.Context) {
 	cookie, _ := c.Cookie(fmt.Sprintf("openqz_panel_%d", id))
 	requestPath := c.Param("path")
 	assetKey := ""
+	pveUI := false
 	if strings.HasPrefix(requestPath, "/assets/") {
 		key, rest, _ := strings.Cut(strings.TrimPrefix(requestPath, "/assets/"), "/")
-		if (c.Request.Method == http.MethodGet && strings.HasPrefix(rest, "plugin-ui/")) || strings.HasPrefix(rest, "integrations/ikuai/") {
+		pveUI = strings.HasPrefix(rest, "integrations/pve/")
+		if pveUI || (c.Request.Method == http.MethodGet && strings.HasPrefix(rest, "plugin-ui/")) || strings.HasPrefix(rest, "integrations/ikuai/") {
 			assetKey = key
 			requestPath = "/" + rest
 		} else if len(key) == 64 {
@@ -122,12 +138,20 @@ func (s *Server) proxyPanel(c *gin.Context) {
 			}
 		}
 	}
+	if strings.HasPrefix(requestPath, "/integrations/pve/") && (!pveUI || assetKey == "") {
+		c.Status(http.StatusNotFound)
+		return
+	}
 	s.panels.mu.Lock()
 	session, found := s.panels.entries[cookie]
 	if assetKey != "" {
 		found = false
 		for _, candidate := range s.panels.entries {
-			if candidate.host == id && candidate.assetKey == assetKey && time.Now().Before(candidate.expires) {
+			expected := candidate.assetKey
+			if pveUI {
+				expected = candidate.pveKey
+			}
+			if candidate.host == id && expected == assetKey && time.Now().Before(candidate.expires) {
 				session, found = candidate, true
 				break
 			}
@@ -154,20 +178,27 @@ func (s *Server) proxyPanel(c *gin.Context) {
 	}
 	if requestPath == "/asset-key" && c.Request.Method == http.MethodGet && assetKey == "" {
 		c.Header("Cache-Control", "no-store")
-		c.JSON(200, gin.H{"key": session.assetKey})
+		c.JSON(200, gin.H{"key": session.assetKey, "pveKey": session.pveKey})
 		return
 	}
 	routerUI := assetKey != "" && strings.HasPrefix(requestPath, "/integrations/ikuai/")
-	if routerUI {
+	if routerUI || pveUI {
 		c.Header("Access-Control-Allow-Origin", "null")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Content-Type, X-Requested-With")
+		allowed := "Content-Type, X-Requested-With"
+		if pveUI {
+			allowed += ", X-OpenQZ-PVE-Ticket, CSRFPreventionToken"
+			c.Header("Referrer-Policy", "no-referrer")
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Header("Cache-Control", "no-store")
+		}
+		c.Header("Access-Control-Allow-Headers", allowed)
 		if c.Request.Method == http.MethodOptions {
 			c.Status(204)
 			return
 		}
 	}
-	if c.Request.Method != http.MethodGet && c.GetHeader("Origin") != session.origin && !(routerUI && c.GetHeader("Origin") == "null") {
+	if c.Request.Method != http.MethodGet && c.GetHeader("Origin") != session.origin && !((routerUI || pveUI) && c.GetHeader("Origin") == "null") {
 		apiFailure(c, 403, "INVALID_ORIGIN", "请求来源不匹配")
 		return
 	}
@@ -181,6 +212,14 @@ func (s *Server) proxyPanel(c *gin.Context) {
 		prefix += "/assets/" + assetKey
 	}
 	req := panelRequest{Method: c.Request.Method, Path: requestPath, Query: c.Request.URL.RawQuery, Origin: session.origin, Prefix: prefix, ContentType: c.GetHeader("Content-Type"), Body: body}
+	if pveUI {
+		req.PVETicket = c.GetHeader("X-OpenQZ-PVE-Ticket")
+		req.PVECSRF = c.GetHeader("CSRFPreventionToken")
+		if len(req.PVETicket) > 8192 || len(req.PVECSRF) > 1024 {
+			c.Status(http.StatusRequestHeaderFieldsTooLarge)
+			return
+		}
+	}
 	if req.Path == "" {
 		req.Path = "/"
 	}
@@ -204,6 +243,7 @@ func (s *Server) proxyPanel(c *gin.Context) {
 }
 
 func (s *Server) fetchPanel(ctx context.Context, id int64, req panelRequest) (panelResponse, error) {
+	req.AcceptGzip = req.Method == http.MethodGet
 	body := req.Body
 	if len(body) > 96<<10 {
 		random := make([]byte, 16)
@@ -243,8 +283,13 @@ func (s *Server) fetchPanel(ctx context.Context, id int64, req panelRequest) (pa
 		if outcome.State != "succeeded" {
 			return panelResponse{}, fmt.Errorf("%s", outcome.Error)
 		}
+		previous := result.Gzip
+		result = panelResponse{}
 		if err := json.Unmarshal(outcome.Result, &result); err != nil {
 			return panelResponse{}, err
+		}
+		if req.Offset > 0 && previous != result.Gzip {
+			return panelResponse{}, fmt.Errorf("面板资源编码已变化，请刷新重试")
 		}
 		content = append(content, result.Body...)
 		if len(content) > 16<<20 {
@@ -259,6 +304,21 @@ func (s *Server) fetchPanel(ctx context.Context, id int64, req panelRequest) (pa
 		}
 	}
 
+	if result.Gzip {
+		zr, err := gzip.NewReader(bytes.NewReader(content))
+		if err != nil {
+			return panelResponse{}, err
+		}
+		defer zr.Close()
+		content, err = io.ReadAll(io.LimitReader(zr, 16<<20+1))
+		if err != nil {
+			return panelResponse{}, err
+		}
+		if len(content) > 16<<20 {
+			return panelResponse{}, fmt.Errorf("面板响应超过 16 MiB")
+		}
+		result.Gzip = false
+	}
 	result.Body = content
 	return result, nil
 }

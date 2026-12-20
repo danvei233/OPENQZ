@@ -138,12 +138,12 @@ func TestGuestPasswordUsesBoundGuestAndReturnsRawHostError(t *testing.T) {
 }
 
 func TestISOListUsesCachedCatalogUnlessRefreshWasRequested(t *testing.T) {
-	hub := &recordingHub{queryBody: json.RawMessage(`{"items":[{"id":1,"kind":"iso","name":"installer.iso"}]}`)}
+	hub := &recordingHub{queryBody: json.RawMessage(`{"items":[{"id":1,"kind":"iso","name":"installer.iso","guestOs":"other","systemId":"iso-1","displayName":"Installer"},{"id":2,"kind":"iso","name":"unregistered.iso"}]}`)}
 	client := &Client{Hub: hub}
 	result, err := client.PortalOperation(context.Background(), master.Node{}, master.Instance{
 		ControllerHostID: 100, ControllerInstanceID: 1,
 	}, "iso-list", map[string]any{"refresh": true})
-	if err != nil || result["supported"] != true {
+	if err != nil || result["supported"] != true || len(result["items"].([]string)) != 1 || result["items"].([]string)[0] != "installer.iso" {
 		t.Fatalf("ISO catalog result %#v, %v", result, err)
 	}
 	if len(hub.queries) != 1 || hub.queries[0].Action != "media.list" {

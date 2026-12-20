@@ -115,6 +115,15 @@ func (c *Config) Validate() error {
 		pools[pool.ID] = true
 		for _, path := range pool.Locations {
 			key := strings.ToLower(filepath.Clean(path))
+			if c.VSOCK != nil {
+				// PVE keeps disk images, RAM states and backups in distinct namespaces.
+				if path != filepath.Clean(path) || filepath.Dir(path) == path {
+					return domain.ErrStorageDirectory
+				}
+				if pool.Kind == "backup" || pool.Kind == "snapshot" {
+					key = pool.Kind + ":" + key
+				}
+			}
 			if !filepath.IsAbs(path) || locations[key] {
 				return domain.ErrStorageDirectory
 			}

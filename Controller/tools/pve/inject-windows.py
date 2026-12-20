@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Finalize a dedicated, freshly imported, NIC-less Windows VM via QEMU GA."""
-import argparse, base64, json, os, pathlib, subprocess
+import argparse, base64, json, os, pathlib, re, subprocess
 
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
 
-def finalize(vmid, target):
+def finalize(vmid, target, display_name, system_id):
     os.umask(0o077)
+    if not display_name.strip() or re.search(r'[\x00-\x1f\x7f-\x9f]', display_name) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*', system_id):
+        raise ValueError('显示名称或系统指纹无效')
     if not vmid.isdecimal() or not target.name.endswith('-guest.qcow2'):
         raise ValueError('请使用数字制作机编号，输出文件须以 -guest.qcow2 结尾')
     meta = pathlib.Path(str(target)+'.meta.json')
@@ -66,7 +68,8 @@ New-Service -Name openqz-guest-supervisor -BinaryPathName "$dir\guest-supervisor
     run('qemu-img','check',str(partial))
     size=json.loads(run('qemu-img','info','--output=json',str(partial)))['virtual-size']
     with meta.open('x') as f:
-        json.dump(dict(guestOs='windows',generation=1,virtualSize=size),f)
+        json.dump(dict(guestOs='windows',displayName=display_name.strip(),systemId=system_id,
+                       generation=1,virtualSize=size),f)
     os.link(partial,target)
     partial.unlink()
     print(target,size)
@@ -75,5 +78,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('vmid')
     parser.add_argument('target', type=pathlib.Path)
+    parser.add_argument('display_name')
+    parser.add_argument('system_id')
     args=parser.parse_args()
-    finalize(args.vmid,args.target)
+    finalize(args.vmid,args.target,args.display_name,args.system_id)

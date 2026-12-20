@@ -192,10 +192,10 @@ func (s *Service) discover(ctx context.Context, lines map[string]row, cpu, memor
 			key := "legacy:" + img.ID
 			if v.host > 0 {
 				key = templateKey(img)
-				if counts[key] != 1 || img.SystemID != "" && !validSystemID.MatchString(img.SystemID) {
+				if counts[key] != 1 || !master.ValidSystemID(img.SystemID) {
 					failures[line] = fmt.Sprintf("被控 %d 上的系统标识无效或重复，请检查 %s", v.host, img.FileName)
 					if entry != nil {
-						media = append(media, row{"file": img.FileName, "systemId": systemCode(img), "error": "系统标识无效或重复"})
+						media = append(media, row{"file": img.FileName, "systemId": img.SystemID, "error": "系统标识无效或重复"})
 					}
 					continue
 				}
@@ -208,7 +208,7 @@ func (s *Service) discover(ctx context.Context, lines map[string]row, cpu, memor
 			}
 			id := ids[key]
 			if entry != nil {
-				media = append(media, row{"file": img.FileName, "systemId": systemCode(img), "id": id, "type": img.OSType, "explicit": img.SystemID != ""})
+				media = append(media, row{"file": img.FileName, "systemId": img.SystemID, "displayName": img.Name, "id": id, "type": img.OSType, "explicit": img.SystemID != ""})
 			}
 			if shared[line] == nil {
 				shared[line] = map[int64]int{}

@@ -2,9 +2,25 @@ package master
 
 import (
 	"context"
-	"openqz/domain"
+	"regexp"
 	"strings"
+
+	"openqz/domain"
 )
+
+var systemIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+func ValidSystemID(id string) bool {
+	return systemIDPattern.MatchString(id)
+}
+
+// Imported Hyper-V records can contain the old logical code instead of a
+// provider filename. Match it against explicit metadata only.
+func (i Instance) MatchesManagedTemplate(platform, filename, systemID string) bool {
+	return i.OS == filename || (platform == "hyperv" && i.ControllerVMID != "" &&
+		i.Network["_qz_hyperv_origin"] == i.ControllerVMID && !ManagedTemplate(platform, i.OS) &&
+		strings.EqualFold(i.OS, systemID))
+}
 
 // Managed templates come exclusively from the selected host. The legacy line
 // catalog and its limits are intentionally not part of this contract.
@@ -23,7 +39,7 @@ func (s *Service) ManagedTemplates(ctx context.Context, host int64, platform, cu
 	}
 	out := make([]PortalImage, 0, len(rows))
 	for _, row := range rows {
-		if !validImage.MatchString(row.FileName) || !ManagedTemplate(platform, row.FileName) {
+		if !ValidSystemID(row.SystemID) || strings.TrimSpace(row.Name) == "" || !ManagedTemplate(platform, row.FileName) {
 			continue
 		}
 		if currentOS != "" && strings.EqualFold(currentOS, "windows") != (row.OSType == "windows") {
@@ -46,34 +62,27 @@ func (s *Service) validateManagedImage(ctx context.Context, n Node, i Instance) 
 	return domain.ErrPlacementImage
 }
 
-// ManagedImageDetails also formats the console title without a catalog lookup.
-func ManagedImageDetails(filename, guest string) (name, osType, family string) {
-	name = filename
-	for _, suffix := range []string{"-guest.vhdx", "-guest.qcow2"} {
-		if strings.HasSuffix(strings.ToLower(name), suffix) {
-			name = name[:len(name)-len(suffix)]
-			break
+// The legacy API has four OS groups. Generic Linux keeps its historical
+// Debian-compatible group without inferring a distro from a name or code.
+func ManagedImageType(guest, distro string) (osType, family string) {
+	if guest == "windows" && (distro == "" || distro == "windows") {
+		return "windows", "Windows"
+	}
+	if guest == "linux" {
+		switch distro {
+		case "", "linux":
+			return "debian", "Linux"
+		case "debian":
+			return "debian", "Debian"
+		case "ubuntu":
+			return "ubuntu", "Ubuntu"
+		case "centos":
+			return "centos", "CentOS"
+		case "almalinux":
+			return "centos", "AlmaLinux"
+		case "rocky":
+			return "centos", "Rocky Linux"
 		}
 	}
-	base := strings.ToLower(name)
-	switch {
-	case strings.EqualFold(guest, "windows"):
-		osType, family = "windows", "Windows"
-	case strings.Contains(base, "ubuntu"):
-		osType, family = "ubuntu", "Ubuntu"
-	case strings.Contains(base, "centos"):
-		osType, family = "centos", "CentOS"
-	case strings.Contains(base, "alma"):
-		osType, family = "centos", "AlmaLinux"
-	case strings.Contains(base, "rocky"):
-		osType, family = "centos", "Rocky Linux"
-	case strings.Contains(base, "debian"):
-		osType, family = "debian", "Debian"
-	default:
-		osType, family = "debian", "Linux"
-	}
-	if len(name) >= len(family) && strings.EqualFold(name[:len(family)], family) {
-		name = strings.TrimSpace(family + " " + strings.TrimLeft(name[len(family):], "-_."))
-	}
-	return
+	return "", ""
 }

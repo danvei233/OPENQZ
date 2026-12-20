@@ -53,6 +53,30 @@ func TestLegacyPairAndEdit(t *testing.T) {
 func (poolRouter) List(context.Context) ([]Rule, error) {
 	return []Rule{{ID: "1", External: "22,2998-3001,3001", Label: "legacy"}, {ID: "2", External: "3001-3002", Label: "OQZ-4-1-1"}}, nil
 }
+func TestHostSettingsKeepRegisteredPortPairs(t *testing.T) {
+	c, l := fixture(t)
+	c.ForwardPortStart, c.ForwardPortEnd = 3000, 3005
+	c.VsockPortStart, c.VsockPortEnd = 5000, 5005
+	s := Service{Config: c, Ledger: l}
+	row := mapping{ID: 5, Rule: Rule{External: "3004"}}
+	if err := l.db.Create(&mappingRow{c.HostID, 100, 5, string(marshal(row))}).Error; err != nil {
+		t.Fatal(err)
+	}
+	next := c
+	next.ForwardPortEnd, next.VsockPortEnd = 3003, 5003
+	if s.CheckPortPairs(context.Background(), next) == nil {
+		t.Fatal("removed an occupied port")
+	}
+	next.ForwardPortEnd, next.VsockPortEnd = 3010, 5010
+	if err := s.CheckPortPairs(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	next.VsockPortStart, next.VsockPortEnd = 5010, 5020
+	if s.CheckPortPairs(context.Background(), next) == nil {
+		t.Fatal("changed a reserved pair")
+	}
+}
+
 func TestDashboardAndPickerSharePortUsage(t *testing.T) {
 	c, l := fixture(t)
 	c.ForwardPortStart, c.ForwardPortEnd = 3000, 3005

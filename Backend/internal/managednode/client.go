@@ -496,10 +496,8 @@ func (c *Client) PortalOperation(ctx context.Context, node master.Node, instance
 			return nil, err
 		}
 		items := []string{}
-		for _, media := range catalog {
-			if media.Kind == "iso" {
-				items = append(items, media.Name)
-			}
+		for _, media := range registeredMedia(catalog, "iso", "") {
+			items = append(items, media.Name)
 		}
 		return map[string]any{"items": items, "supported": true}, nil
 	case "iso-mount":
@@ -510,12 +508,10 @@ func (c *Client) PortalOperation(ctx context.Context, node master.Node, instance
 			if err != nil {
 				return nil, err
 			}
-			for _, media := range catalog {
-				if media.Kind == "iso" && media.Name == name {
-					if len(params) > 0 {
-						return nil, failure("ISO 名称重复，请在宿主机媒体目录中区分名称")
-					}
+			for _, media := range registeredMedia(catalog, "iso", "") {
+				if media.Name == name {
 					params["mediaId"], params["mediaRef"] = media.ID, media.Ref
+					break
 				}
 			}
 			if len(params) == 0 {
@@ -576,10 +572,10 @@ func (c *Client) PortalOperation(ctx context.Context, node master.Node, instance
 }
 
 type mediaItem struct {
-	ID                                 int64 `json:"id"`
-	Ref, Kind, Name, GuestOS, SystemID string
-	Generation                         int
-	VirtualSize                        uint64
+	ID                                                              int64 `json:"id"`
+	Ref, Kind, Name, GuestOS, SystemID, DisplayName, OSType, OSFrom string
+	Generation                                                      int
+	VirtualSize                                                     uint64
 }
 
 func (c *Client) media(ctx context.Context, hostID int64, refresh bool) ([]mediaItem, error) {

@@ -136,7 +136,7 @@ func (p *capabilityModule) pageOperation(ctx context.Context, name string, body 
 		}
 		return pageJSON(raw)
 	}
-	if !slices.Contains([]string{"snapshot.create", "snapshot.restore", "snapshot.delete", "backup.create", "backup.verify", "backup.restore", "backup.delete", "power", "update", "instance.create", "instance.delete", "network.apply", "network.enabled", "disk.edit", "dvd", "boot", "guest.password", "nat.create", "nat.delete", "nat.rescue", "nat.normal", "web.create", "web.delete"}, action) {
+	if !slices.Contains([]string{"snapshot.create", "snapshot.restore", "snapshot.delete", "backup.create", "backup.verify", "backup.restore", "backup.delete", "power", "update", "instance.create", "instance.delete", "network.apply", "network.enabled", "disk.edit", "dvd", "boot", "guest.password", "nat.create", "nat.delete", "nat.rescue", "nat.normal", "web.create", "web.update", "web.delete"}, action) {
 		return nil, errors.New("operation is read-only")
 	}
 	taskID := nextOperationID()

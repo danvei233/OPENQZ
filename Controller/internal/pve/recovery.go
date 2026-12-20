@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -65,7 +66,7 @@ func (p *Provider) cold(ctx context.Context, m Machine, op string, q input) (res
 		return nil, domain.ErrBackupChain
 	}
 	if op == "backup.export" {
-		if p.cfg.Backup == "" || filepath.Dir(q.Path) != p.backupRoot() {
+		if !slices.Contains(hyperv.PVEBackupRoots(p.cfg.StoragePools), filepath.Dir(q.Path)) {
 			return nil, domain.ErrBackupPath
 		}
 		for _, d := range vm.Disks {
@@ -134,4 +135,3 @@ func (p *Provider) cold(ctx context.Context, m Machine, op string, q input) (res
 	}
 	return nil, domain.ErrPVEStorage
 }
-func (p *Provider) backupRoot() string { return filepath.Join(p.dirs[p.cfg.Backup], "openqz-pve") }

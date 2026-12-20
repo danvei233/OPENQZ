@@ -2,6 +2,13 @@
 
 入口：管理台 → 宿主机 → **PVE · pve** → 控制台。`Guest 终端` 选机后点击连接。已有 VM 也可以直接进入终端，无需先创建云主机业务记录。
 
+控制台左侧 **宿主机设置** 可直接编辑资源限额、线路与地址池、存储池（含备份）、端口映射与网络灾备、ISO 与系统模板、快照。各项独立保存并在线生效。[首次配置顺序与示例](../../docs/controller-install.md#pve-开通资源示例)。模板目录支持多行；在文件旁编辑[同名 meta](../../docs/templates.md)，系统类型、显示名称和指纹符均为必填，不根据文件名猜测。勾选快照的“运行时保存内存状态”只影响之后创建的运行中快照。
+
+## Web 管理和转发
+
+- **PVE Web 管理** 打开本节点的 Proxmox VE 登录页，需要主控管理员的宿主机管理权限和 PVE 账号。主控与被控均须更新。被控只访问本机 `https://127.0.0.1:8006`，核对节点证书，不新增公网监听。登录票据只保存在当前页面，刷新后需重新登录。中继请求上限 2 MiB，读取响应上限 16 MiB；上传大文件或使用依赖 WebSocket 的 noVNC、xterm 时请直连 PVE。日常命令可走侧栏的宿主机 Shell 或 Guest 终端。
+- **Web 建站 → 网站与 TCP 转发** 管理来宾服务。先确认对应 GuestService 已连接。可按域名共享 HTTP/HTTPS 端口，也可映射独立 TCP 端口。编辑保留原规则 ID，遇到端口冲突时按提示更换端口。由主控发布的域名请从主控编辑，直接修改节点本地规则不会同步更新主控记录。
+
 ## GMK 实机记录（2026-12-15）
 
 GMK 运行 PVE 9.2.21，主控宿主机 ID 2，systemd 服务 `openqz-pve.service`，目录 `/var/lib/openqz-pve`。原有轻舟服务和原模板独立保留。配置的 256 是 vCPU 分配上限，物理逻辑核 16。控制器只接管下表两台既有 VM，另有临时开通范围 19100–19149。
@@ -83,9 +90,11 @@ MMUI「重建」沿用原实例、网络、存储和镜像参数。原开通在�
 
 GuestService 证书、签名 CA、首次注册和本机连接见 [Guest 文档](GUEST_AGENT.md)。GMK 使用独立证书目录，VSOCK 控制、转发、文件和注册端口依次为 48123、48124、48125、48126。`guest.toml` 与服务端端口保持一致。模板只包含 Guest 程序和配置，实例首次启动独立注册。
 
-GMK 已在 `/var/lib/openqz-pve/templates/debian13-guest.qcow2` 放置系统模板和同名 `.meta.json`。系统模板需使用 `-guest.qcow2` 后缀，元数据示例 `{"guestOs":"linux","generation":1,"virtualSize":32212254720}`。generation 1 对应 SeaBIOS，2 对应 OVMF。管理端按节点类型、线路镜像权限和系统归属筛选。业务镜像基础文件名示例 `debian13`。
+系统模板使用 `-guest.qcow2` 后缀。例如 `/var/lib/openqz-pve/templates/debian13-guest.qcow2` 对应同目录的 `debian13-guest.qcow2.meta.json`，内容示例 `{"guestOs":"linux","displayName":"Debian 13","systemId":"DEBIAN13-abc123","generation":1,"virtualSize":32212254720}`。generation 1 对应 SeaBIOS，2 对应 OVMF。ISO 也需同名元数据，例如 `rescue.iso.meta.json` 可写 `{"guestOs":"other","displayName":"救援盘","systemId":"RESCUE-01"}`。
 
-[离线注入脚本](../tools/pve/inject-debian.sh) 针对 GMK 的 Debian 13、MBR 单 ext4 分区。以 root 在 PVE 执行 `bash inject-debian.sh 源镜像.qcow2 payload 目标-guest.qcow2`。payload 中需要 linux-agent、linux-supervisor 和 guest.toml。工具在临时 RAW 副本上移除旧 qzcloud 服务，写入新程序和 systemd 单元，校验二进制、ext4 和 QCOW2 后输出新文件，遇到已有目标立即退出。GMK 已实测重复生成及校验通过。
+在宿主机设置中补录和修改元数据。缺少有效元数据的文件不会进入介质目录。同一系统跨平台、跨节点应使用相同的系统指纹 `systemId`，同一节点内指纹重复时所有冲突条目均不收录。详见[模板制作教程](../../docs/templates.md)。
+
+[离线注入脚本](../tools/pve/inject-debian.sh) 针对 GMK 的 Debian 13、MBR 单 ext4 分区。以 root 在 PVE 执行 `bash inject-debian.sh 源镜像.qcow2 payload 目标-guest.qcow2 'Debian 13' 'DEBIAN13-abc123'`。payload 中需要 linux-agent、linux-supervisor 和 guest.toml。工具在临时 RAW 副本上移除旧 qzcloud 服务，写入新程序和 systemd 单元，校验二进制、ext4 和 QCOW2 后输出新文件，遇到已有目标立即退出。GMK 已实测重复生成及校验通过。
 
 ### 批量模板与开机验证（2026-12-15）
 
@@ -109,7 +118,7 @@ Linux 通用入口（在 PVE amd64 以 root 执行，需本机运行内核对应
 
 ```sh
 sha256sum -c SHA256SUMS
-bash inject-linux.sh /qzsystem/template/images/ubuntu24.04.qcow2 payload /var/lib/openqz-pve/templates/ubuntu24.04-guest.qcow2
+bash inject-linux.sh /qzsystem/template/images/ubuntu24.04.qcow2 payload /var/lib/openqz-pve/templates/ubuntu24.04-guest.qcow2 'Ubuntu 24.04' 'UBUNTU24.04-2f651b'
 ```
 
 脚本由本机内核、模块和配套 `linux-init.sh` 生成临时 initramfs。独立 QEMU 只连接新副本，在来宾内激活 LVM、识别 ext4/XFS 根分区，写入 systemd 服务、程序和配置并比对。原 qzcloud 启动项只在新副本内移除。校验完成才发布 QCOW2 和元数据。检查输出的 `ID`、`VERSION_ID`，并从成品试开机再授权到线路。若有加密、独立 `/usr`、UEFI、多盘卷组请另行适配。
@@ -120,7 +129,7 @@ bash inject-linux.sh /qzsystem/template/images/ubuntu24.04.qcow2 payload /var/li
 
 1. 在 `Controller` 目录执行 `python tools/pve/package.py ../Deploy/tools/OpenQZ-PVE-amd64.tar.gz`。脚本同步构建控制器、两个平台的 Agent 与 Supervisor，并校验包内容。解包后 `sha256sum -c SHA256SUMS`。
 2. 在 `payload/driver/` 放入 Windows 对应的签名 VirtIO Socket 驱动目录内容（含 viosock.inf、CAT、SYS 等），用 `genisoimage -J -R -V OPENQZ_GMK -o /var/lib/vz/template/iso/openqz-guest.iso payload` 制作光盘。驱动也可预先装入制作机副本。
-3. 选择空闲的制作机编号，命名 `openqz-template-work-编号`。导入已带 QEMU Guest Agent 的干净系统镜像副本到 scsi0，使用 q35、SeaBIOS、virtio-scsi-pci、`--localtime 1 --agent 1`，加入 `-device vhost-vsock-pci,guest-cid=独立编号`，挂载光盘，无网卡启动。等 `qm guest cmd 编号 ping` 成功后执行 `python3 inject-windows.py 编号 /var/lib/openqz-pve/templates/windows2022-guest.qcow2`。工具会检查制作机名称、设备和目标路径，关机后转换并校验，输出 QCOW2 和元数据。验证后按制作机名称和编号清理工作副本。
+3. 选择空闲的制作机编号，命名 `openqz-template-work-编号`。导入已带 QEMU Guest Agent 的干净系统镜像副本到 scsi0，使用 q35、SeaBIOS、virtio-scsi-pci、`--localtime 1 --agent 1`，加入 `-device vhost-vsock-pci,guest-cid=独立编号`，挂载光盘，无网卡启动。等 `qm guest cmd 编号 ping` 成功后执行 `python3 inject-windows.py 编号 /var/lib/openqz-pve/templates/windows2022-guest.qcow2 'Windows Server 2022' 'WIN2022-b321c2'`。工具会检查制作机名称、设备和目标路径，关机后转换并校验，输出 QCOW2 和元数据。验证后按制作机名称和编号清理工作副本。
 4. 同一发布包的 `payload/guest.toml`、程序与守护进程配套使用。`rescue_all_ports=true` 将目标端口交给已认证的控制器按映射表选择；若需限制特定端口，改用 `rescue_ports=[22,80,443,3389]`。两个配置互斥。
 
 最终模板复测：主控开通任务 7538（Debian，42 秒）、7550（Windows，66 秒），网卡任务 360/362、366/367。各自三次连续失败后切换，三次连续成功后回切。Guest 回连退避和路由生效需要额外时间。公网验证为协议握手与测试服务响应。主控凭据接口回读初始化结果。 删除任务 7575、7583 完成后，新控制器仅保留两台原测试机，端口池占用为零。

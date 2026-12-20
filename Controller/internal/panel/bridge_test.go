@@ -2,12 +2,53 @@ package panel
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"testing"
 )
+
+func TestPanelCompressesStaticFilesOnlyWhenNegotiated(t *testing.T) {
+	body := bytes.Repeat([]byte("function renderPanel() {}\n"), 16000)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript")
+		_, _ = w.Write(body)
+	})
+	for _, path := range []string{"/integrations/pve/ext-all.js", "/api/v1/settings"} {
+		raw, _ := json.Marshal(map[string]any{"path": path, "method": "GET", "acceptGzip": true})
+		r, err := Serve(context.Background(), h, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			More, Gzip bool
+			Body       []byte
+		}
+		if err := json.Unmarshal(r, &out); err != nil {
+			t.Fatal(err)
+		}
+		if path == "/api/v1/settings" {
+			if out.Gzip || !out.More {
+				t.Fatal("API response was compressed")
+			}
+			continue
+		}
+		if out.More || !out.Gzip {
+			t.Fatal("large script should fit in a single compressed response")
+		}
+		reader, err := gzip.NewReader(bytes.NewReader(out.Body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, err := io.ReadAll(reader)
+		if err != nil || !bytes.Equal(plain, body) {
+			t.Fatal("invalid compressed script")
+		}
+		reader.Close()
+	}
+}
 
 func TestPluginPackageAllowsHyphenatedCustomPagePlugins(t *testing.T) {
 	for _, pkg := range []string{"com.openqz.hyperv.port-mapping", "com.openqz.hyperv.web-site"} {

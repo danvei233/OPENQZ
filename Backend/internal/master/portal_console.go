@@ -85,7 +85,14 @@ func (s *Service) PortalConsole(ctx context.Context, instance Instance) (Console
 		out.AreaName = text(region, "name")
 	}
 	if hostID > 0 {
-		out.OSName, _, _ = ManagedImageDetails(instance.OS, instance.OSType)
+		if images, err := s.ManagedTemplates(ctx, hostID, node.Type, instance.OSType); err == nil {
+			for _, image := range images {
+				if instance.MatchesManagedTemplate(node.Type, image.FileName, image.SystemID) {
+					out.OSName = image.Name
+					break
+				}
+			}
+		}
 	} else if images, err := s.repo.Resources(ctx, "images"); err == nil {
 		for _, image := range images {
 			name := text(image, "fileName")

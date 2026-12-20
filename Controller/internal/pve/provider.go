@@ -52,14 +52,18 @@ type Forwarding struct {
 	VsockRemoteOnly  bool   `json:"vsockRemoteOnly"`
 }
 type Config struct {
-	BridgeFirewall bool              `json:"bridgeFirewall,omitempty"`
-	Forwarding     *Forwarding       `json:"forwarding,omitempty"`
-	Provision      *Provisioning     `json:"provision,omitempty"`
-	Node           string            `json:"node"`
-	Machines       []Machine         `json:"machines"`
-	Limits         hyperv.Limits     `json:"limits"`
-	ISO            map[string]string `json:"iso"`
-	Backup         string            `json:"backup"`
+	StoragePools    []hyperv.StoragePool `json:"storagePools,omitempty"`
+	MediaOwners     map[string]string    `json:"mediaOwners,omitempty"`
+	ExtraTemplates  []string             `json:"extraTemplates,omitempty"`
+	SnapshotVMState bool                 `json:"snapshotVMState,omitempty"`
+	BridgeFirewall  bool                 `json:"bridgeFirewall,omitempty"`
+	Forwarding      *Forwarding          `json:"forwarding,omitempty"`
+	Provision       *Provisioning        `json:"provision,omitempty"`
+	Node            string               `json:"node"`
+	Machines        []Machine            `json:"machines"`
+	Limits          hyperv.Limits        `json:"limits"`
+	ISO             map[string]string    `json:"iso"`
+	Backup          string               `json:"backup"`
 }
 
 var token = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -92,8 +96,12 @@ func (c Config) validate() error {
 	if !token.MatchString(c.Node) || c.Backup != "" && !token.MatchString(c.Backup) {
 		return domain.ErrPVEConfig
 	}
-	if r := c.Provision; r != nil && (r.First < 100 || r.Last < r.First || r.Last > 999999999 || r.Last-r.First > 100000 || !token.MatchString(r.Store) || !filepath.IsAbs(r.Templates) || filepath.Clean(r.Templates) != r.Templates || r.Templates == "/") {
+	if r := c.Provision; r != nil && (r.First < 100 || r.Last < r.First || r.Last > 999999999 || r.Last-r.First > 100000 || r.Store != "" && !token.MatchString(r.Store) || !filepath.IsAbs(r.Templates) || filepath.Clean(r.Templates) != r.Templates || r.Templates == "/") {
 		return domain.ErrPVEConfig
+	}
+	check := hyperv.Config{HostID: 1, VSOCK: map[string]string{}, StoragePools: c.StoragePools}
+	if err := check.Validate(); err != nil {
+		return err
 	}
 	if c.Provision != nil {
 		switch c.Provision.CPUModel {
@@ -103,6 +111,12 @@ func (c Config) validate() error {
 		}
 	}
 	seen := map[string]bool{}
+	for _, path := range c.TemplateRoots() {
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Dir(path) == path || seen[path] {
+			return fmt.Errorf("模板目录无效或重复：%s", path)
+		}
+		seen[path] = true
+	}
 	for _, v := range c.Machines {
 		id, err := uuid.Parse(v.UUID)
 		if err != nil || id == uuid.Nil || id.String() != v.UUID || v.VMID < 100 || v.VMID > 999999999 || v.ID <= 0 || v.CID < 3 || v.CID == ^uint32(0) || v.OS != "linux" && v.OS != "windows" || !diskKey.MatchString(v.System) {
@@ -153,6 +167,7 @@ type Provider struct {
 	run      Runner
 	machines map[string]Machine
 	dirs     map[string]string
+	stores   []DirectoryStore
 	cacheMu  sync.Mutex
 	flight   singleflight.Group
 	cache    map[string]entry
@@ -169,33 +184,22 @@ func New(ctx context.Context, c Config, hostID host.ID, run Runner) (*Provider, 
 		return nil, conf, e
 	}
 	p := &Provider{cfg: c, run: run, machines: map[string]Machine{}, cache: map[string]entry{}}
-	var stores []struct{ Storage, Type, Path string }
+	var stores []struct {
+		Storage, Type, Path, Content, Nodes string
+		Disable                             int
+	}
 	if err := p.read(ctx, "/storage", &stores, false); err != nil {
 		return nil, conf, err
 	}
 	p.dirs = map[string]string{}
 	for _, s := range stores {
-		if s.Type == "dir" && filepath.IsAbs(s.Path) {
-			p.dirs[s.Storage] = s.Path
+		if s.Type == "dir" && s.Disable == 0 && token.MatchString(s.Storage) && filepath.IsAbs(s.Path) &&
+			(s.Nodes == "" || strings.Contains(","+s.Nodes+",", ","+c.Node+",")) {
+			p.dirs[s.Storage] = filepath.Clean(s.Path)
+			p.stores = append(p.stores, DirectoryStore{Name: s.Storage, Path: p.dirs[s.Storage], Content: s.Content})
 		}
 	}
 	conf.SnapshotConsistency = "standard"
-	if c.Backup != "" {
-		if p.dirs[c.Backup] == "" {
-			return nil, conf, domain.ErrBackupPath
-		}
-		conf.BackupRoot = p.backupRoot()
-		if e := os.MkdirAll(conf.BackupRoot, 0700); e != nil {
-			return nil, conf, e
-		}
-	}
-	if r := c.Provision; r != nil {
-		if p.dirs[r.Store] == "" {
-			return nil, conf, domain.ErrPVEStorage
-		}
-		conf.StoragePools = []hyperv.StoragePool{{ID: stableID(r.Store), Name: r.Store, Locations: []string{p.dirs[r.Store]}, Kind: "system"}}
-		conf.MediaRoots = append(conf.MediaRoots, r.Templates)
-	}
 	var networks []struct{ Iface, Type, Gateway string }
 	if err := p.read(ctx, "network", &networks, true); err != nil {
 		return nil, conf, err
@@ -207,20 +211,12 @@ func New(ctx context.Context, c Config, hostID host.ID, run Runner) (*Provider, 
 				role = host.PublicNetwork
 			}
 			conf.Networks = append(conf.Networks, hyperv.HostNetwork{ID: stableID(n.Iface), Name: n.Iface, Switch: n.Iface, Role: role})
-			if f := c.Forwarding; f != nil && f.Bridge == n.Iface {
-				conf.Networks = append(conf.Networks, hyperv.HostNetwork{ID: stableID("nat/" + n.Iface), Name: n.Iface + " NAT", Switch: n.Iface, Role: host.NATNetwork, NATPool: f.NATPool})
-				conf.NATInterface, conf.RescueIP, conf.ForwardAddress = f.NATInterface, f.RescueIP, f.ForwardAddress
-				conf.ForwardPortStart, conf.ForwardPortEnd = f.ForwardPortStart, f.ForwardPortEnd
-				conf.VsockPortStart, conf.VsockPortEnd, conf.VsockRemoteOnly = f.VsockPortStart, f.VsockPortEnd, f.VsockRemoteOnly
-			}
 		}
 	}
-	if c.Forwarding != nil && conf.NATInterface == "" {
-		return nil, conf, domain.ErrPVEConfig
+	if err := p.resources(c, &conf); err != nil {
+		return nil, conf, err
 	}
-	for _, path := range c.ISO {
-		conf.MediaRoots = append(conf.MediaRoots, path)
-	}
+	p.cfg.StoragePools = conf.StoragePools
 	for _, vm := range c.Machines {
 		p.machines[vm.UUID] = vm
 		conf.VSOCK[vm.UUID] = fmt.Sprint(vm.CID)

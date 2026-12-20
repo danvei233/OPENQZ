@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"openqz/controller/internal/media"
 	host "openqz/controller/sdk/host/v1"
 
 	"openqz/domain"
@@ -25,9 +26,11 @@ import (
 
 type Media struct {
 	SystemID    string    `json:"systemId,omitempty"`
+	DisplayName string    `json:"displayName,omitempty"`
 	Generation  int       `json:"generation,omitempty"`
 	VirtualSize uint64    `json:"virtualSize,omitempty"`
 	GuestOS     string    `json:"guestOs,omitempty"`
+	OSType      string    `json:"osType,omitempty"`
 	OSFrom      string    `json:"osFrom,omitempty"`
 	ID          host.ID   `json:"id,omitempty"`
 	Ref         string    `json:"ref"`
@@ -79,60 +82,32 @@ func kindOf(path string) string {
 	return ""
 }
 
-// Media metadata lives beside its source file; a saved assignment wins over discovery.
-func mediaFamily(text string) string {
-	text = strings.ToLower(text)
-	for _, k := range []string{"windows", "win11", "win10", "win7", "win2", "wepe"} {
-		if strings.Contains(text, k) {
-			return "windows"
-		}
-	}
-	for _, k := range []string{"linux", "debian", "ubuntu", "centos", "fedora", "alpine", "rocky", "alma", "suse", "rhel"} {
-		if strings.Contains(text, k) {
-			return "linux"
-		}
-	}
-	if strings.Contains(text, "freebsd") || text == "other" {
-		return "other"
-	}
-	return ""
+// MediaCandidate is restricted to host settings. Unregistered files have no
+// usable media ID, but their opaque ref can be used to add a sidecar.
+type MediaCandidate struct {
+	Media
+	Root         string   `json:"root"`
+	RelativePath string   `json:"relativePath"`
+	Tags         []string `json:"tags"`
+	Status       string   `json:"status"`
+	Reason       string   `json:"reason,omitempty"`
+	Version      string   `json:"version"`
+	source       fs.FileInfo
+	sideVersion  string
 }
-func classifyMedia(path, root, owner string, stamps map[string]time.Time) (family, source string, generation int, virtualSize uint64, systemID string) {
-	side := path + ".meta.json"
-	if file, e := secureFile(root, side); e == nil {
-		if st, e := os.Stat(file); e == nil && st.Size() <= 64<<10 {
-			stamps[side] = st.ModTime()
-			var m struct {
-				GuestOS, OSType, SystemID string
-				Tags                      []string
-				Generation                int
-				VirtualSize               uint64
-			}
-			if b, e := os.ReadFile(file); e == nil && json.Unmarshal(b, &m) == nil {
-				if m.Generation == 1 || m.Generation == 2 {
-					generation = m.Generation
-				}
-				virtualSize = m.VirtualSize
-				systemID = strings.TrimSpace(m.SystemID)
-				for _, tag := range append([]string{m.GuestOS, m.OSType}, m.Tags...) {
-					if family = mediaFamily(tag); family != "" {
-						source = "meta"
-						break
-					}
-				}
-			}
-		}
-	}
-	if owner != "" {
-		family, source = owner, "manual"
-	} else if family == "" {
-		family = mediaFamily(filepath.Base(path))
-		if family != "" {
-			source = "name"
-		}
-	}
-	return
+
+type MediaMetaEdit struct {
+	Ref         string   `json:"ref"`
+	Version     string   `json:"version"`
+	SystemID    string   `json:"systemId"`
+	DisplayName string   `json:"displayName"`
+	GuestOS     string   `json:"guestOs"`
+	OSType      string   `json:"osType"`
+	Generation  int      `json:"generation"`
+	VirtualSize uint64   `json:"virtualSize"`
+	Tags        []string `json:"tags"`
 }
+
 func mediaKey(root, rel string) string {
 	h := sha256.Sum256([]byte(strings.ToLower(root) + "\x00" + strings.ToLower(filepath.ToSlash(rel))))
 	return hex.EncodeToString(h[:])
@@ -145,18 +120,28 @@ func mediaID(ref string) host.ID {
 	}
 	return id
 }
-func (s *Service) scanMedia(directories map[string]time.Time) (Catalog, error) {
-	var rows []Media
-	seen := map[string]bool{}
+func (s *Service) scanCandidates(ctx context.Context, directories map[string]time.Time) ([]MediaCandidate, error) {
+	rows := []MediaCandidate{}
+	refs := map[string]int{}
+	systems := map[string]int{}
 	for _, root := range s.Config.MediaRoots {
 		anchor, e := filepath.EvalSymlinks(root)
 		if e != nil {
-			return Catalog{}, e
+			return nil, e
 		}
-		e = filepath.WalkDir(anchor, func(path string, d fs.DirEntry, e error) error {
+		dir, e := os.OpenRoot(anchor)
+		if e != nil {
+			return nil, e
+		}
+		e = fs.WalkDir(dir.FS(), ".", func(name string, d fs.DirEntry, e error) error {
 			if e != nil {
 				return e
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			rel := filepath.FromSlash(name)
+			path := filepath.Join(anchor, rel)
 			kind := kindOf(path)
 			if s.Config.VSOCK != nil {
 				if kind == "image" {
@@ -180,38 +165,133 @@ func (s *Service) scanMedia(directories map[string]time.Time) (Catalog, error) {
 			if e != nil {
 				return e
 			}
-			rel, e := filepath.Rel(anchor, path)
-			if e != nil {
-				return e
-			}
 			ref := mediaKey(root, rel)
-			if seen[ref] {
-				return domain.ErrMediaDuplicate
+			refs[ref]++
+			meta := media.ReadSidecar(dir, rel, kind == "image")
+			if !meta.Modified.IsZero() {
+				directories[path+media.Suffix] = meta.Modified
 			}
-			seen[ref] = true
-			var id host.ID
-			configured := filepath.Join(root, rel)
-			for candidate, assigned := range s.Config.MediaIDs {
-				if strings.EqualFold(filepath.Clean(candidate), configured) {
-					id = assigned
-					break
-				}
+			if meta.Status == "ready" {
+				systems[strings.ToLower(meta.SystemID)]++
 			}
-			if id == 0 {
-				id = mediaID(ref)
-				if err := s.Ledger.pin(s.Ledger.db, "media", 0, id, strings.ToLower(filepath.Clean(configured))); err != nil {
-					return fmt.Errorf("register media %s: %w", filepath.Base(path), err)
-				}
+			candidate := MediaCandidate{
+				Media: Media{
+					SystemID: meta.SystemID, DisplayName: meta.DisplayName, GuestOS: meta.GuestOS, OSType: meta.OSType,
+					Generation: meta.Generation, VirtualSize: meta.VirtualSize,
+					Ref: ref, Kind: kind, Name: d.Name(), Size: v.Size(), ModifiedAt: v.ModTime().UTC(), path: path,
+				},
+				Root: root, RelativePath: rel, Tags: meta.Tags, Status: meta.Status, Reason: meta.Reason,
+				source: v, sideVersion: meta.Version,
 			}
-			family, source, generation, virtualSize, systemID := classifyMedia(path, anchor, s.Config.MediaOwners[ref], directories)
-			rows = append(rows, Media{SystemID: systemID, Generation: generation, VirtualSize: virtualSize, GuestOS: family, OSFrom: source, ID: id, Ref: ref, Kind: kind, Name: filepath.Base(path), Size: v.Size(), ModifiedAt: v.ModTime().UTC(), path: path})
+			if meta.Version != "" {
+				// Detect replacement of the image itself, including files with no sidecar yet.
+				version := sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%d:%d", ref, meta.Version, v.Size(), v.ModTime().UnixNano())))
+				candidate.Version = hex.EncodeToString(version[:])
+			}
+			rows = append(rows, candidate)
 			return nil
 		})
+		dir.Close()
 		if e != nil {
-			return Catalog{}, e
+			return nil, e
 		}
 	}
-	slices.SortFunc(rows, func(a, b Media) int { return strings.Compare(a.Ref, b.Ref) })
+	for i := range rows {
+		m := &rows[i]
+		switch {
+		case refs[m.Ref] > 1:
+			m.Status, m.Reason, m.Version = "invalid", "介质路径重复，请检查目录和文件名", ""
+		case m.Status != "ready":
+			continue
+		case systems[strings.ToLower(m.SystemID)] > 1:
+			m.Status, m.Reason = "duplicate", "该系统指纹在本节点重复"
+		default:
+			m.OSFrom = "meta"
+		}
+	}
+	slices.SortFunc(rows, func(a, b MediaCandidate) int { return strings.Compare(a.Ref, b.Ref) })
+	return rows, nil
+}
+
+func (s *Service) MediaCandidates(ctx context.Context) ([]MediaCandidate, error) {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	return s.scanCandidates(ctx, make(map[string]time.Time))
+}
+
+func (s *Service) UpdateMediaMeta(ctx context.Context, edit MediaMetaEdit) error {
+	// Serialize the scan, uniqueness check and replacement with both other
+	// edits and provider configuration changes. Never accept a path as input.
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	candidates, err := s.scanCandidates(ctx, make(map[string]time.Time))
+	if err != nil {
+		return err
+	}
+	var target *MediaCandidate
+	for i := range candidates {
+		m := &candidates[i]
+		if m.Ref == edit.Ref {
+			target = m
+		} else if (m.Status == "ready" || m.Status == "duplicate") && strings.EqualFold(m.SystemID, edit.SystemID) {
+			return errors.New("该系统指纹在本节点已使用")
+		}
+	}
+	if target == nil {
+		return domain.ErrMediaUnavailable
+	}
+	if target.Version == "" || edit.Version != target.Version {
+		return errors.New("元数据已变动或不可编辑，请刷新后重试")
+	}
+	root, err := os.OpenRoot(target.Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	err = media.UpdateSidecar(root, target.RelativePath, target.source, target.sideVersion, target.Kind == "image", media.Metadata{
+		SystemID: edit.SystemID, DisplayName: strings.TrimSpace(edit.DisplayName),
+		GuestOS: strings.ToLower(strings.TrimSpace(edit.GuestOS)), OSType: strings.ToLower(strings.TrimSpace(edit.OSType)), Tags: edit.Tags,
+		Generation: edit.Generation, VirtualSize: edit.VirtualSize,
+	})
+	if err != nil {
+		return err
+	}
+	s.cache.mu.Lock()
+	s.cache.value = Catalog{}
+	s.cache.mu.Unlock()
+	return nil
+}
+
+func (s *Service) scanMedia(directories map[string]time.Time) (Catalog, error) {
+	candidates, err := s.scanCandidates(context.Background(), directories)
+	if err != nil {
+		return Catalog{}, err
+	}
+	var rows []Media
+	for _, m := range candidates {
+		if m.Status != "ready" {
+			continue
+		}
+		// Preserve provider-local file handles. The master maps systemId to
+		// a public template ID independently of this node's filesystem.
+		configured := filepath.Join(m.Root, m.RelativePath)
+		for candidate, assigned := range s.Config.MediaIDs {
+			if strings.EqualFold(filepath.Clean(candidate), configured) {
+				m.ID = assigned
+				break
+			}
+		}
+		if m.ID == 0 {
+			m.ID = mediaID(m.Ref)
+			if err := s.Ledger.pin(s.Ledger.db, "media", 0, m.ID, strings.ToLower(configured)); err != nil {
+				return Catalog{}, fmt.Errorf("register media %s: %w", m.Name, err)
+			}
+		}
+		rows = append(rows, m.Media)
+	}
 	h := sha256.Sum256(marshal(rows))
 	return Catalog{Revision: hex.EncodeToString(h[:]), ObservedAt: time.Now().UTC(), Items: rows}, nil
 }
@@ -278,29 +358,34 @@ func (s *Service) media(raw json.RawMessage) (any, error) {
 	return v, nil
 }
 func (s *Service) mediaPath(id host.ID, ref, kind string) (string, error) {
+	item, err := s.resolveMedia(id, ref, kind)
+	return item.path, err
+}
+func (s *Service) resolveMedia(id host.ID, ref, kind string) (Media, error) {
 	if id <= 0 {
-		return "", domain.ErrMediaSelection
+		return Media{}, domain.ErrMediaSelection
 	}
 	if ref != "" {
 		if v, e := hex.DecodeString(ref); e != nil || len(v) != 32 {
-			return "", errors.New("invalid provider media reference")
+			return Media{}, errors.New("invalid provider media reference")
 		}
 	}
 	c, e := s.catalog(true)
 	if e != nil {
-		return "", e
+		return Media{}, e
 	}
 	for _, m := range c.Items {
 		if m.ID == id && (ref == "" || m.Ref == ref) && m.Kind == kind {
 			for _, r := range s.Config.MediaRoots {
 				a, e := filepath.EvalSymlinks(r)
 				if e == nil && within(a, m.path) {
-					return secureFile(a, m.path)
+					m.path, e = secureFile(a, m.path)
+					return m, e
 				}
 			}
 		}
 	}
-	return "", domain.ErrMediaUnavailable
+	return Media{}, domain.ErrMediaUnavailable
 }
 func copyFile(ctx context.Context, src, dst string) error {
 	a, e := os.Open(src)
@@ -331,10 +416,11 @@ func (r contextReader) Read(b []byte) (int, error) {
 	return r.Reader.Read(b)
 }
 func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.ID, ref string) (any, error) {
-	src, e := s.mediaPath(id, ref, "image")
+	item, e := s.resolveMedia(id, ref, "image")
 	if e != nil {
 		return nil, e
 	}
+	src := item.path
 	var d DiskBinding
 	for _, m := range b.Disks {
 		if m.Role == "system" {
@@ -352,12 +438,11 @@ func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.I
 	if s.Config.VSOCK != nil {
 		suffix = "-guest.qcow2"
 		peer = s.Config.ResolveCID(b.VMID)
-		family, _, generation, _, _ := classifyMedia(src, filepath.Dir(src), "", map[string]time.Time{})
 		vm, err := s.observe(ctx, b)
 		if err != nil {
 			return nil, err
 		}
-		if family != b.GuestOS || generation != vm.Generation {
+		if item.GuestOS != b.GuestOS || item.Generation != vm.Generation {
 			return nil, domain.ErrTemplateMismatch
 		}
 	}

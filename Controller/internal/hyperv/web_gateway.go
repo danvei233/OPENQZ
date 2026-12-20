@@ -66,8 +66,8 @@ func (n *NativeRescue) startWebsite(ctx context.Context, b Binding, row webForwa
 	return n.web.publish(n.life, row, plain, secure)
 }
 
-func (n *NativeRescue) stopWebsite(row webForward) error {
-	if n.web.remove(row) {
+func (n *NativeRescue) stopWebsite(row, keep webForward) error {
+	if n.web.removeExcept(row, keep) {
 		return nil
 	}
 	return errors.Join(n.stop(row.InstanceID, 80, 0, true), n.stop(row.InstanceID, 443, 0, true))
@@ -143,12 +143,17 @@ func (l *siteListener) shutdown() {
 
 // Return whether the guest's private pair is still referenced.
 func (g *webGateway) remove(row webForward) bool {
+	return g.removeExcept(row, webForward{})
+}
+
+func (g *webGateway) removeExcept(row, keep webForward) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	used := false
 	for port, l := range g.ports {
 		l.mu.Lock()
-		if target, ok := l.routes[row.Domain]; ok && target.id == row.ID && target.instance == row.InstanceID {
+		retained := keep.Domain == row.Domain && ((!l.secure && port == keep.HostPort) || (l.secure && port == keep.HTTPSHostPort))
+		if target, ok := l.routes[row.Domain]; ok && !retained && target.id == row.ID && target.instance == row.InstanceID {
 			delete(l.routes, row.Domain)
 		}
 		for _, target := range l.routes {

@@ -352,9 +352,10 @@ func TestManagedHostPairingAndLiveProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	var asset struct {
-		Key string `json:"key"`
+		Key    string `json:"key"`
+		PVEKey string `json:"pveKey"`
 	}
-	if assetResponse.StatusCode != 200 || json.NewDecoder(assetResponse.Body).Decode(&asset) != nil || len(asset.Key) != 64 {
+	if assetResponse.StatusCode != 200 || json.NewDecoder(assetResponse.Body).Decode(&asset) != nil || len(asset.Key) != 64 || len(asset.PVEKey) != 64 || asset.Key == asset.PVEKey {
 		t.Fatal("failed to issue plugin asset key")
 	}
 	assetResponse.Body.Close()
@@ -387,6 +388,43 @@ func TestManagedHostPairingAndLiveProbe(t *testing.T) {
 		t.Fatal("asset key granted access outside plugin resources")
 	}
 	blocked.Body.Close()
+	for _, path := range []string{
+		"assets/" + asset.Key + "/integrations/pve/",
+		"assets/" + asset.PVEKey + "/plugin-ui/test/plugin.js",
+		"integrations/pve/",
+	} {
+		r, _ := http.NewRequest("GET", server.URL+panelSession.URL+path, nil)
+		r.AddCookie(sessionResponse.Cookies()[0])
+		res, err := server.Client().Do(r)
+		if err != nil || (res.StatusCode != 401 && res.StatusCode != 404) {
+			t.Fatal("PVE and general panel sessions were not isolated")
+		}
+		res.Body.Close()
+	}
+	go func() {
+		r, _ := http.NewRequest("PUT", server.URL+panelSession.URL+"assets/"+asset.PVEKey+"/integrations/pve/api2/extjs/test", strings.NewReader("fixture=1"))
+		r.Header.Set("Origin", "null")
+		r.Header.Set("X-OpenQZ-PVE-Ticket", "fixture-ticket")
+		r.Header.Set("CSRFPreventionToken", "fixture-csrf")
+		r.AddCookie(sessionResponse.Cookies()[0])
+		res, err := server.Client().Do(r)
+		if err == nil {
+			res.Body.Close()
+			if res.StatusCode != 200 || res.Header.Get("Access-Control-Allow-Origin") != "null" {
+				err = fmt.Errorf("PVE API status %d", res.StatusCode)
+			}
+		}
+		panelResult <- err
+	}()
+	pveQuery := readOperation(ws)
+	var pveRequest struct{ Path, PVETicket, PVECSRF string }
+	if json.Unmarshal(pveQuery.Operation.Params, &pveRequest) != nil || pveRequest.PVETicket != "fixture-ticket" || pveRequest.PVECSRF != "fixture-csrf" || pveRequest.Path != "/integrations/pve/api2/extjs/test" || bytes.Contains(pveQuery.Operation.Params, []byte(sessionResponse.Cookies()[0].Value)) {
+		t.Fatal("incorrect PVE credentials in panel relay")
+	}
+	reply(ws, pveQuery, hostwire.Outcome{State: "succeeded", Result: panelBody})
+	if err := <-panelResult; err != nil {
+		t.Fatal(err)
+	}
 	uploadResult := make(chan error, 1)
 	go func() {
 		request, _ := http.NewRequest("PUT", server.URL+panelSession.URL+"api/v1/plugins/example/logo", bytes.NewReader(bytes.Repeat([]byte("x"), 150<<10)))

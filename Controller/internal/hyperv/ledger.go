@@ -45,6 +45,7 @@ type Ledger struct {
 	db          *gorm.DB
 	hostID      host.ID
 	resourcesMu sync.Mutex
+	webEdits    map[host.ID]webForward // proposed routes protected by resourcesMu; originals stay reserved in SQLite
 	enrollMu    sync.Mutex
 	natMu       sync.Mutex
 	background  sync.Map // instance ID -> completion of an in-flight reconciliation

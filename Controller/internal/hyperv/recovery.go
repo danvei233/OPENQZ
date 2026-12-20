@@ -117,15 +117,48 @@ type Backup struct {
 
 const backupManifest = "openqz-backup.json"
 
+func PVEBackupRoots(pools []StoragePool) []string {
+	var roots []string
+	for _, pool := range pools {
+		if pool.Kind == "backup" {
+			for _, dir := range pool.Locations {
+				roots = append(roots, filepath.Join(dir, "openqz-pve"))
+			}
+		}
+	}
+	return roots
+}
+
 func (s *Service) backupDir(b Binding, id host.ID) (string, error) {
 	if s.Config.BackupRoot == "" || id <= 0 {
 		return "", errors.New("configured backup root and positive backup ID required")
+	}
+	name := fmt.Sprintf("host-%d-vm-%s-backup-%d", s.Config.HostID, b.VMID, id)
+	if s.Config.VSOCK != nil {
+		// The ledger stores the directory basename. Search every configured
+		// root so changing placement order cannot orphan previous exports.
+		var found string
+		for _, root := range PVEBackupRoots(s.Config.StoragePools) {
+			candidate := filepath.Join(root, name)
+			if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return "", err
+			}
+			if found != "" {
+				return "", domain.ErrBackupConflict
+			}
+			found = candidate
+		}
+		if found != "" {
+			return found, nil
+		}
 	}
 	root, e := filepath.EvalSymlinks(s.Config.BackupRoot)
 	if e != nil {
 		return "", e
 	}
-	return filepath.Join(root, fmt.Sprintf("host-%d-vm-%s-backup-%d", s.Config.HostID, b.VMID, id)), nil
+	return filepath.Join(root, name), nil
 }
 func walkFiles(ctx context.Context, dir string) (map[string]string, error) {
 	out := map[string]string{}
@@ -275,10 +308,28 @@ func (s *Service) backup(ctx context.Context, b Binding, r Request) (any, error)
 		if v.State != "Off" {
 			return nil, domain.ErrColdBackup
 		}
+		var required uint64
 		for _, d := range v.Disks {
 			if d.Parent != "" {
 				return nil, domain.ErrBackupChain
 			}
+			required += d.Size
+		}
+		if s.Config.VSOCK != nil {
+			locations, err := s.storageLocations(ctx)
+			if err != nil {
+				return nil, err
+			}
+			var best StorageLocation
+			for _, location := range locations {
+				if location.Kind == "backup" && location.Error == "" && location.Available >= required && location.Available > best.Available {
+					best = location
+				}
+			}
+			if best.Path == "" {
+				return nil, domain.StorageShortage(0, required)
+			}
+			dir = filepath.Join(best.Path, "openqz-pve", filepath.Base(dir))
 		}
 		if e = os.Mkdir(dir, 0700); e != nil {
 			return nil, e

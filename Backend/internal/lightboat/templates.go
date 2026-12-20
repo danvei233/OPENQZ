@@ -5,14 +5,13 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 
 	"openqz/internal/master"
 )
 
-// The basename (including release, edition and any operator tags) is the
-// deployment's logical template code. Media IDs are local to each host.
+// Only legacy aliases use filenames. A managed template always has an
+// explicit fingerprint; neither filename nor OS category is its identity.
 func templateStem(filename string) string {
 	f := strings.ToLower(filename)
 	for _, suffix := range []string{"-guest.vhdx", "-guest.qcow2"} {
@@ -23,35 +22,30 @@ func templateStem(filename string) string {
 	return f
 }
 
-var validSystemID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$`)
-
-func systemCode(img master.PortalImage) string {
-	if img.SystemID != "" {
-		return strings.ToLower(img.SystemID)
-	}
-	return templateStem(img.FileName)
-}
-
 func templateHash(osType, file string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(osType+":"+file)))
 }
 func templateKey(img master.PortalImage) string {
-	return templateHash(img.OSType, "template/"+systemCode(img))
+	return templateHash("systemId", strings.ToLower(img.SystemID))
 }
 
-// Older versions issued IDs for the physical filename rather than the
-// logical code. Only translate onto images already allowed for this target.
+// Before the fingerprint-only key, both template/<code> and physical
+// filenames were keyed by legacy OS group, even for generic Linux images.
 func formerKeys(img master.PortalImage) []string {
-	stem := systemCode(img)
-	keys := []string{templateHash(img.OSType, stem+"-guest.vhdx"), templateHash(img.OSType, stem+"-guest.qcow2")}
-	if stem == templateStem(img.FileName) {
-		keys = append(keys, templateHash(img.OSType, img.FileName))
+	code := strings.ToLower(img.SystemID)
+	var keys []string
+	for _, group := range []string{"windows", "debian", "centos", "ubuntu"} {
+		keys = append(keys, templateHash(group, "template/"+code),
+			templateHash(group, code+"-guest.vhdx"), templateHash(group, code+"-guest.qcow2"))
+		if code == templateStem(img.FileName) {
+			keys = append(keys, templateHash(group, img.FileName))
+		}
 	}
 	return keys
 }
 
 func matchesPublishedKey(key string, img master.PortalImage) bool {
-	if key == "" {
+	if key == "" || img.SystemID == "" {
 		return false
 	}
 	for _, old := range formerKeys(img) {
@@ -87,7 +81,7 @@ func (s *Service) hostImages(ctx context.Context, i master.Instance, f url.Value
 		counts[templateKey(img)]++
 	}
 	for _, img := range imgs {
-		if host > 0 && (counts[templateKey(img)] != 1 || img.SystemID != "" && !validSystemID.MatchString(img.SystemID)) {
+		if host > 0 && (counts[templateKey(img)] != 1 || !master.ValidSystemID(img.SystemID)) {
 			continue
 		}
 		id, err := s.imageID(ctx, img)
@@ -100,19 +94,10 @@ func (s *Service) hostImages(ctx context.Context, i master.Instance, f url.Value
 }
 
 func title(v candidate) string {
-	return fmt.Sprintf("%s · %s [%d]", v.image.Name, systemCode(v.image), v.id)
+	return fmt.Sprintf("%s · %s [%d]", v.image.Name, strings.ToLower(v.image.SystemID), v.id)
 }
 
 func imageRows(items []candidate) []row {
-	names := map[string]int64{}
-	for _, v := range items {
-		k := strings.ToLower(v.image.Name)
-		if id, ok := names[k]; ok && id != v.id {
-			names[k] = 0
-		} else {
-			names[k] = v.id
-		}
-	}
 	out := []row{}
 	seen := map[int64]bool{}
 	for _, v := range items {
@@ -120,11 +105,7 @@ func imageRows(items []candidate) []row {
 			continue
 		}
 		seen[v.id] = true
-		name := v.image.Name
-		if v.host > 0 && (names[strings.ToLower(name)] == 0 || master.ValidBusinessID(name)) {
-			name = title(v)
-		}
-		out = append(out, row{"id": v.id, "name": name, "type": v.image.OSType})
+		out = append(out, row{"id": v.id, "name": v.image.Name, "type": v.image.OSType})
 	}
 	return out
 }
@@ -156,7 +137,7 @@ func (s *Service) matchImages(ctx context.Context, items []candidate, raw string
 		if !byID {
 			hit = hit || img.Name == raw || img.FileName == raw
 			if v.host > 0 {
-				hit = hit || strings.EqualFold(raw, img.Name) || strings.EqualFold(raw, systemCode(img)) ||
+				hit = hit || strings.EqualFold(raw, img.Name) || strings.EqualFold(raw, img.SystemID) ||
 					raw == title(v) || raw == img.Name+" · "+v.node.Type+" 新控制器"
 			}
 		}
@@ -172,18 +153,19 @@ func (s *Service) matchImages(ctx context.Context, items []candidate, raw string
 		if err != nil {
 			return nil, err
 		}
-		var alias string
+		var alias, group string
 		for _, img := range old {
 			if raw != text(s.ids["images"].public(img.ID)) && (byID || img.Name != raw) {
 				continue
 			}
-			if alias != "" && alias != templateKey(img) {
+			code := templateStem(img.FileName)
+			if alias != "" && (alias != code || group != img.OSType) {
 				return nil, invalid("旧系统名对应多个模板，请同步镜像后用编号开通")
 			}
-			alias = templateKey(img)
+			alias, group = code, img.OSType
 		}
 		for _, v := range items {
-			if alias == templateKey(v.image) {
+			if alias != "" && group == v.image.OSType && strings.EqualFold(alias, v.image.SystemID) {
 				matches = append(matches, v)
 			}
 		}

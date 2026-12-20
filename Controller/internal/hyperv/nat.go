@@ -38,8 +38,11 @@ type mapping struct {
 // An imported out-of-range port keeps its original pair, without making
 // that port available for allocation or colliding with a new pool pair.
 func (s *Service) pairedPort(row mapping) (uint16, error) {
+	return pairedPort(s.Config, row)
+}
+
+func pairedPort(c Config, row mapping) (uint16, error) {
 	p, err := strconv.ParseUint(row.Rule.External, 10, 16)
-	c := s.Config
 	if err != nil || p == 0 || c.ForwardPortStart == 0 || c.VsockPortStart == 0 {
 		return 0, domain.ErrMappingRange
 	}
@@ -51,6 +54,39 @@ func (s *Service) pairedPort(row mapping) (uint16, error) {
 		return port, nil
 	}
 	return 0, domain.ErrMappingRange
+}
+
+// CheckPortPairs runs under the host settings write lock before persisting
+// a range change. Include imported ports even when outside the active pool.
+func (s *Service) CheckPortPairs(ctx context.Context, next Config) error {
+	if s.Ledger == nil || (s.Config.ForwardPortStart == next.ForwardPortStart && s.Config.ForwardPortEnd == next.ForwardPortEnd &&
+		s.Config.VsockPortStart == next.VsockPortStart && s.Config.VsockPortEnd == next.VsockPortEnd && s.Config.RescueIP == next.RescueIP) {
+		return nil
+	}
+	if first, last := next.VsockPortStart, next.VsockPortEnd; first != 0 {
+		var count int64
+		if err := s.Ledger.db.WithContext(ctx).Model(&webForward{}).
+			Where("host_id=? AND (host_port BETWEEN ? AND ? OR https_host_port BETWEEN ? AND ?)", s.Config.HostID, first, last, first, last).
+			Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return errors.New("灾备 vsock 端口池与已有 Web 建站转发端口重叠")
+		}
+	}
+	rows, err := s.registeredMappings(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		before, oldErr := s.pairedPort(row.mapping)
+		after, newErr := pairedPort(next, row.mapping)
+		if newErr != nil || (oldErr == nil && before != after) ||
+			(row.RescuePort != 0 && (row.RescuePort != after || s.Config.RescueIP != next.RescueIP)) {
+			return fmt.Errorf("设置会影响实例 %d 已用端口 %s 的映射或灾备，请先迁移该映射", row.instanceID, row.Rule.External)
+		}
+	}
+	return nil
 }
 
 // Include rules maintained outside the controller without returning router

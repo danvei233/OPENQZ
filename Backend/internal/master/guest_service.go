@@ -119,5 +119,5 @@ func (s *Service) GuestStatus(ctx context.Context, principal Principal, id strin
 // ManagedTemplate keeps the disk format tied to the node platform.
 func ManagedTemplate(platform, name string) bool {
 	suffix := map[string]string{"hyperv": "-guest.vhdx", "kvm": "-guest.qcow2"}[platform]
-	return suffix != "" && len(name) > len(suffix) && strings.HasSuffix(strings.ToLower(name), suffix)
+	return suffix != "" && len(name) > len(suffix) && validImage.MatchString(name) && strings.HasSuffix(strings.ToLower(name), suffix)
 }

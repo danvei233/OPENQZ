@@ -36,7 +36,7 @@ func ActionInfo(name string) (Action, error) {
 	case "panel.request", "console.tunnel", "host", "capacity", "list", "media.list", "capabilities", "task.get", "storage.pools", "instance.records", "network.catalog", "nat.ports":
 		a.Host = true
 	case "web.list", "thumbnail", "guest.terminal", "get", "network.get", "storage.list", "probe", "guest.status", "guest.failover.get", "nat.list", "snapshot.list", "backup.list":
-	case "power", "snapshot.create", "snapshot.restore", "snapshot.delete":
+	case "power", "snapshot.create", "snapshot.restore", "snapshot.delete", "web.update":
 		a.Mutation, a.Timeout = true, 5*time.Minute
 	case "instance.create", "instance.delete", "backup.create", "backup.verify", "backup.restore", "disk.reinstall":
 		a.Mutation, a.Timeout = true, 4*time.Hour

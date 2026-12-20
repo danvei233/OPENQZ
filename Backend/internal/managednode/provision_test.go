@@ -24,7 +24,7 @@ func (h *provisionHub) Query(_ context.Context, _ int64, op hostwire.Operation) 
 	var result string
 	switch op.Action {
 	case "media.list":
-		result = `{"items":[{"id":4,"ref":"image-4","kind":"image","name":"ubuntu-guest.vhdx","guestOs":"linux"}]}`
+		result = `{"items":[{"id":4,"ref":"image-4","kind":"image","name":"ubuntu-guest.vhdx","guestOs":"linux","generation":1,"virtualSize":32212254720,"systemId":"ubuntu","displayName":"Ubuntu","osType":"ubuntu"}]}`
 	case "capabilities":
 		result = `{"guest-bootstrap.v1":{"identityInjection":true}}`
 		if h.noBootstrap {
@@ -54,7 +54,7 @@ type rebuildHub struct{ provisionHub }
 func (h *rebuildHub) Query(ctx context.Context, id int64, op hostwire.Operation) (hostwire.Outcome, error) {
 	switch op.Action {
 	case "media.list":
-		return hostwire.Outcome{State: "succeeded", Result: json.RawMessage(`{"items":[{"id":4,"kind":"image","name":"windows11-guest.vhdx","generation":1,"virtualSize":42949672960,"guestOs":"windows"}]}`)}, nil
+		return hostwire.Outcome{State: "succeeded", Result: json.RawMessage(`{"items":[{"id":4,"kind":"image","name":"windows11-guest.vhdx","generation":1,"virtualSize":42949672960,"guestOs":"windows","systemId":"WIN11-ac1bf6","displayName":"Windows 11"}]}`)}, nil
 	case "network.catalog":
 		return hostwire.Outcome{State: "succeeded", Result: json.RawMessage(`[{"id":9002,"role":"nat","natPool":"192.168.9.0/24"}]`)}, nil
 	case "get":

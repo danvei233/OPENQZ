@@ -21,7 +21,7 @@ type billingHub struct{ managednode.HostHub }
 func (billingHub) CheckPlacement(context.Context, int64, string, string) error { return nil }
 func (billingHub) Query(_ context.Context, host int64, op hostwire.Operation) (hostwire.Outcome, error) {
 	data := map[string]string{
-		"media.list":      `{"items":[{"id":5,"kind":"image","generation":1,"name":"windows11-guest.vhdx","virtualSize":42949672960,"guestOs":"windows"}]}`,
+		"media.list":      `{"items":[{"id":5,"kind":"image","generation":1,"name":"windows11-guest.vhdx","virtualSize":42949672960,"guestOs":"windows","systemId":"windows11","displayName":"Windows 11"}]}`,
 		"storage.pools":   `[{"poolId":5,"poolName":"数据盘","available":123},{"poolId":6,"poolName":"系统盘","available":456}]`,
 		"network.catalog": `[{"id":11,"role":"nat","natPool":"10.32.1.0/24","gateway":"10.32.1.1"}]`,
 	}[op.Action]

@@ -2,7 +2,8 @@
 # PVE amd64: build an isolated initramfs locally. Never activate template LVM on the host.
 set -euo pipefail
 umask 077
-[[ $EUID == 0 && $# == 3 ]] || { echo '用法：bash inject-linux.sh 源.qcow2 payload 目标-guest.qcow2'; exit 2; }
+[[ $EUID == 0 && $# == 5 ]] || { echo '用法：bash inject-linux.sh 源.qcow2 payload 目标-guest.qcow2 显示名称 系统指纹'; exit 2; }
+[[ $4 =~ [^[:space:]] && ! $4 =~ [[:cntrl:]] && $5 =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo '显示名称或系统指纹无效' >&2; exit 2; }
 src=$(realpath -e -- "$1")
 payload=$(realpath -e -- "$2")
 out=$(realpath -m -- "$3")
@@ -61,6 +62,7 @@ grep -qx $'OPENQZ_IMAGE_VERIFIED\r\\?' log
 qemu-img check -f qcow2 disk.qcow2
 qemu-img info --output=json disk.qcow2 | python3 -c '
 import json,sys
-print(json.dumps(dict(guestOs="linux",generation=1,virtualSize=json.load(sys.stdin)["virtual-size"])))' >meta
+print(json.dumps(dict(guestOs="linux",displayName=sys.argv[1].strip(),systemId=sys.argv[2],
+                      generation=1,virtualSize=json.load(sys.stdin)["virtual-size"])))' "$4" "$5" >meta
 ln -T meta "$out.meta.json"
 ln -T disk.qcow2 "$out"

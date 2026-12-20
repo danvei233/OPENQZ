@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -48,7 +48,7 @@ var capabilityModules = []moduleDefinition{
 	{pkg: "com.openqz.hyperv.backup", name: "备份管理", contract: "backup.v1", summary: "备份创建、校验、还原与清理。", functions: []string{"listBackups", "createBackup", "verifyBackup", "restoreBackup", "deleteBackup"}, actions: map[string]string{"listBackups": "backup.list", "createBackup": "backup.create", "verifyBackup": "backup.verify", "restoreBackup": "backup.restore", "deleteBackup": "backup.delete"}},
 	{pkg: "com.openqz.hyperv.port-mapping", name: "端口映射", contract: "port-mapping.v1", summary: "通过已配置的 iKuai 管理端口映射，并可为单条映射切换 GuestService 转发。", functions: []string{"listMappings", "applyMapping", "deleteMapping", "enableGuestForward", "restoreIkuaiForward"}, actions: map[string]string{"listMappings": "nat.list", "applyMapping": "nat.create", "deleteMapping": "nat.delete", "enableGuestForward": "nat.rescue", "restoreIkuaiForward": "nat.normal"}},
 	{pkg: "com.openqz.hyperv.media", name: "镜像与启动介质", contract: "media.v1", summary: "查看镜像目录、挂载介质和调整启动顺序。", functions: []string{"listMedia", "setMountedMedia", "setBootOrder"}, actions: map[string]string{"listMedia": "media.list", "setMountedMedia": "dvd", "setBootOrder": "boot"}},
-	{pkg: "com.openqz.hyperv.web-site", name: "Web 建站", summary: "通过 GuestService 转发来宾 TCP 服务到母机。", functions: []string{"listWebForwards", "createWebForward", "deleteWebForward"}, actions: map[string]string{"listWebForwards": "web.list", "createWebForward": "web.create", "deleteWebForward": "web.delete"}},
+	{pkg: "com.openqz.hyperv.web-site", name: "Web 建站", summary: "通过 GuestService 转发来宾网站和 TCP 服务到母机。", functions: []string{"listWebForwards", "createWebForward", "updateWebForward", "deleteWebForward"}, actions: map[string]string{"listWebForwards": "web.list", "createWebForward": "web.create", "updateWebForward": "web.update", "deleteWebForward": "web.delete"}},
 	{pkg: "com.openqz.hyperv.guestagent", name: "GuestAgent", summary: "来宾服务连接、环境和 Agent 信息。", functions: []string{"getGuestStatus"}, actions: map[string]string{"getGuestStatus": "guest.status"}},
 }
 
@@ -56,27 +56,41 @@ func RegisterCapabilityModules(m *rt.Manager, service *hyperv.Service) error {
 	return registerCapabilityModules(m, service, nil)
 }
 
-func RegisterPVE(m *rt.Manager, s *hyperv.Service) error {
+func RegisterPVE(m *rt.Manager, s *hyperv.Service, path, home string) error {
 	life, cancel := context.WithCancel(context.Background())
-	mod := &capabilityModule{section: "pve", management: &plugin{service: s}, service: s, actions: map[string]string{"host": "host", "capacity": "capacity", "list": "list"}, life: life, cancel: cancel}
+	mod := &capabilityModule{section: "pve", management: &plugin{service: s, path: path, routerPath: filepath.Join(home, "ikuai-settings.json"), passwordPath: filepath.Join(home, "ikuai-password")}, service: s, actions: map[string]string{"host": "host", "capacity": "capacity", "list": "list"}, life: life, cancel: cancel}
 	manifest := sdk.Manifest{Package: "com.openqz.pve", Name: "Proxmox VE", Version: "1.0.0", Author: "OpenQZ", Description: "PVE 宿主机管理", Types: []string{"plugin"},
 		Functions: []sdk.Function{{Name: "host"}, {Name: "capacity"}, {Name: "list"}},
 		WebPages:  []sdk.WebPage{{ID: "overview", Title: "宿主机管理", Entry: "page.mjs", Module: "./Overview", Calls: []string{"host", "capacity", "list"}}},
 		Sidebar:   []sdk.SidebarEntry{{Page: "overview", Label: "宿主机管理"}}}
 	for _, w := range []sdk.WebPage{
+		{ID: "settings", Title: "宿主机设置", Entry: "host-settings.mjs", Module: "./Settings", Calls: []string{"readPageSettings", "savePageSection", "capacity", "listMedia", "listMediaMeta", "saveMediaMeta", "testRouter"}},
 		{ID: "shell", Title: "宿主机 Shell", Entry: "terminal.mjs", Module: "./Bash", Calls: []string{"hostShellStart", "hostShellWrite", "hostShellResize", "hostShellRead", "hostShellClose"}},
 		{ID: "guest-shell", Title: "Guest 终端", Entry: "terminal.mjs", Module: "./GuestShell", Calls: []string{"list", "guestShell"}},
 	} {
 		manifest.WebPages = append(manifest.WebPages, w)
 		manifest.Sidebar = append(manifest.Sidebar, sdk.SidebarEntry{Page: w.ID, Label: w.Title})
 		for _, n := range w.Calls {
-			if n != "list" {
+			if _, exists := mod.actions[n]; !exists {
 				manifest.Functions = append(manifest.Functions, sdk.Function{Name: n})
 			}
 		}
 	}
-	if err := m.RegisterBuiltin(manifest, map[string][]byte{"terminal.mjs": terminalPage, "page.mjs": []byte(strings.ReplaceAll(string(page), "Hyper-V", "Proxmox VE"))}, mod); err != nil {
+	if err := m.RegisterBuiltin(manifest, map[string][]byte{
+		"terminal.mjs":      terminalPage,
+		"page.mjs":          []byte(strings.ReplaceAll(string(page), "Hyper-V", "Proxmox VE")),
+		"host-settings.mjs": []byte("const pveMode = true;\n" + strings.ReplaceAll(string(dashboardPage), "__SECTION__", `"host"`)),
+	}, mod); err != nil {
 		cancel()
+		return err
+	}
+	web := sdk.Manifest{Package: "com.openqz.pve.web-proxy", Name: "PVE Web 管理", Version: "1.0.0", Author: "OpenQZ", Description: "通过主控中继访问本机 Proxmox VE 管理界面。", Types: []string{"plugin"},
+		WebPages: []sdk.WebPage{{ID: "manage", Title: "PVE Web 管理", Entry: "proxy.mjs", Module: "./PVEWeb"}},
+		Sidebar:  []sdk.SidebarEntry{{Page: "manage", Label: "PVE Web 管理"}}}
+	// Current panels mount the isolated integration directly, outside the
+	// plugin RPC bridge. Give older panel builds a clear compatibility error.
+	fallback := []byte(`export function init(){} export async function get(){return ()=>({mount(root){root.textContent='请更新主控面板后再打开 PVE Web 管理。'}})}`)
+	if err := m.RegisterBuiltin(web, map[string][]byte{"proxy.mjs": fallback}, &capabilityModule{section: "web-proxy"}); err != nil {
 		return err
 	}
 	return registerCapabilityModules(m, s, nil)
@@ -86,20 +100,6 @@ func registerCapabilityModules(m *rt.Manager, service *hyperv.Service, managemen
 		section := strings.TrimPrefix(module.pkg, "com.openqz.hyperv.")
 		isPVE := service != nil && service.Config.VSOCK != nil
 		if isPVE {
-			switch section {
-			case "provisioning":
-				if len(service.Config.StoragePools) == 0 {
-					continue
-				}
-			case "backup":
-				if service.Config.BackupRoot == "" {
-					continue
-				}
-			case "port-mapping":
-				if service.Router == nil {
-					continue
-				}
-			}
 			module.pkg = "com.openqz.pve." + section
 		}
 		custom := true
@@ -112,10 +112,6 @@ func registerCapabilityModules(m *rt.Manager, service *hyperv.Service, managemen
 			names = append(names, "settings")
 			if section == "network" && service.NetworkPolicyPath != "" {
 				names = append(names, "saveSettings")
-			}
-			if section == "lifecycle" && len(service.Config.StoragePools) == 0 {
-				delete(actions, "reinstallInstance")
-				names = slices.DeleteFunc(names, func(n string) bool { return n == "reinstallInstance" })
 			}
 		}
 		if custom {
@@ -139,6 +135,9 @@ func registerCapabilityModules(m *rt.Manager, service *hyperv.Service, managemen
 		if section == "port-mapping" {
 			actions["getForwardingInfo"] = "nat.inventory"
 			names = append(names, "getForwardingInfo")
+		}
+		if section == "media" && management != nil {
+			names = append(names, "listMediaMeta", "saveMediaMeta")
 		}
 		if custom && management != nil {
 			names = append(names, "settings", "saveSettings", "testRouter")
@@ -199,6 +198,14 @@ func (p *capabilityModule) Close() error {
 func (p *capabilityModule) Wait() error { return nil }
 func (p *capabilityModule) Call(ctx context.Context, name string, body json.RawMessage) (json.RawMessage, error) {
 	if p.section == "pve" {
+		switch name {
+		case "readPageSettings":
+			return p.management.readPVESettings()
+		case "savePageSection":
+			return p.management.savePVESection(ctx, body)
+		case "listMedia", "listMediaMeta", "saveMediaMeta", "testRouter":
+			return p.management.Call(ctx, name, body)
+		}
 		if strings.HasPrefix(name, "hostShell") {
 			return p.management.Call(ctx, name, body)
 		}
@@ -223,21 +230,11 @@ func (p *capabilityModule) Call(ctx context.Context, name string, body json.RawM
 		}
 	}
 	if name == "settings" && p.service != nil && p.service.Config.VSOCK != nil {
-		return pageJSON(marshalJSON(map[string]any{"platform": "pve", "snapshotConsistency": "standard", "backupRoot": p.service.Config.BackupRoot, "storagePools": p.service.Config.StoragePools, "networks": p.service.NetworkCatalog()}))
+		config := p.service.HostConfig()
+		return pageJSON(marshalJSON(map[string]any{"platform": "pve", "snapshotConsistency": "standard", "backupRoot": config.BackupRoot, "storagePools": config.StoragePools, "networks": config.Networks}))
 	}
 	if name == "saveSettings" && p.section == "network" && p.service != nil && p.service.NetworkPolicyPath != "" {
-		var v struct {
-			Networks []hyperv.HostNetwork `json:"networks"`
-		}
-		raw, err := convertPageJSON(body, false)
-		if err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(raw, &v); err != nil {
-			return nil, err
-		}
-		err = p.service.SetNetworkPolicies(v.Networks, func(rows []hyperv.HostNetwork) error { return writeJSON(p.service.NetworkPolicyPath, rows) })
-		return json.RawMessage(`{}`), err
+		return savePVENetworks(p.service, body)
 	}
 	if name == "pageQuery" || name == "startOperation" || name == "operationStatus" {
 		return p.pageOperation(ctx, name, body)
@@ -250,7 +247,7 @@ func (p *capabilityModule) Call(ctx context.Context, name string, body json.RawM
 				return nil, err
 			}
 			return pageJSON(raw)
-		case "testRouter":
+		case "testRouter", "listMediaMeta", "saveMediaMeta":
 			return p.management.Call(ctx, name, body)
 		case "saveSettings":
 			values, err := convertPageJSON(body, false)

@@ -288,7 +288,23 @@ func (p *Provider) snapshot(ctx context.Context, m Machine, op string, q input) 
 		if !token.MatchString(name) || !strings.HasPrefix(name, "openqz-") {
 			return nil, domain.ErrSnapshotName
 		}
-		if e := p.qm(ctx, m, "创建快照", "snapshot", name, "--description", q.Label); e != nil {
+		args := []string{name, "--description", q.Label}
+		if p.cfg.SnapshotVMState {
+			var status struct {
+				Status string
+				MaxMem uint64
+			}
+			if e := p.read(ctx, fmt.Sprintf("qemu/%d/status/current", m.VMID), &status, false); e != nil {
+				return nil, e
+			}
+			if status.Status == "running" {
+				if err := p.placeVMState(ctx, m, status.MaxMem); err != nil {
+					return nil, err
+				}
+				args = append(args, "--vmstate", "1")
+			}
+		}
+		if e := p.qm(ctx, m, "创建快照", "snapshot", args...); e != nil {
 			return nil, e
 		}
 		items, e := list()
@@ -309,4 +325,34 @@ func (p *Provider) snapshot(ctx context.Context, m Machine, op string, q input) 
 		return true, p.qm(ctx, m, "还原快照", "rollback", q.GUID)
 	}
 	return true, p.qm(ctx, m, "删除快照", "delsnapshot", q.GUID)
+}
+
+// Native QCOW2 snapshots remain on the source disks. PVE places only
+// the optional RAM state file on the VM's configured vmstatestorage.
+func (p *Provider) placeVMState(ctx context.Context, m Machine, memory uint64) error {
+	if !slices.ContainsFunc(p.cfg.StoragePools, func(pool hyperv.StoragePool) bool { return pool.Kind == "snapshot" }) {
+		return nil
+	}
+	locations, err := p.storage(ctx)
+	if err != nil {
+		return err
+	}
+	required := memory + memory/2 + 500<<20
+	var best hyperv.StorageLocation
+	for _, row := range locations {
+		if row.Kind == "snapshot" && row.Error == "" && row.Available >= required && row.Available > best.Available {
+			best = row
+		}
+	}
+	if best.Volume == "" {
+		return domain.StorageShortage(0, required)
+	}
+	c, err := p.config(ctx, m)
+	if err != nil || c.text("vmstatestorage") == best.Volume {
+		return err
+	}
+	if c.text("digest") == "" {
+		return domain.ErrPVELocked
+	}
+	return p.qm(ctx, m, "选择快照内存存储", "set", "--vmstatestorage", best.Volume, "--digest", c.text("digest"))
 }

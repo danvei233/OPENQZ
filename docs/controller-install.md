@@ -60,14 +60,21 @@ MSI 注册 `openqz-host-controller` 服务和 Hyper-V 通信服务。初始化�
 | 原生通道：控制 / 救援 / 文件 / 注册 | VSOCK 48123 / 48124 / 48125 / 48126 | HVSocket 47123 / 47124 / 47125 / 47126 |
 | 资源配置 | 下方 PVE 配置示例 | [存储池、网卡和 VM 绑定](../Controller/hyperv.example.json) |
 
-原生通道端口与来宾模板保持一致。修改宿主机配置后重启对应服务。配置示例中的主机名、磁盘路径和资源 ID 请换成本机值。Guest 首次注册和制模见 [模板教程](templates.md)。
+原生通道端口与来宾模板保持一致。通过控制台保存的设置即时生效，直接编辑配置文件后需重启对应服务。示例中的主机名、磁盘路径和资源 ID 请换成本机值。Guest 首次注册和制模见 [模板教程](templates.md)。
 
 ### PVE 开通资源示例
 
-首次安装默认创建空清单。先用 `pvesm status` 确认支持 VM 磁盘的存储 ID，在集群内预留一段独占 VMID，并在节点创建模板目录。备份 `/var/lib/openqz-pve/pve.json`，将下例 `provision` 合并到原文件，保留本机 `node`、`machines` 以及已有配置。
+首次安装默认创建空清单。配对后进入 **节点 → 目标节点 → 控制台 → 宿主机设置**，各分组独立保存：
+
+1. **宿主机资源限额**：对照物理资源和已分配量填写最大实例数、CPU 核数、内存（GiB）。开通时，留空表示不限制台数、CPU 和内存按物理容量计算；填 0 表示上限为 0。关机实例也占用配额。
+2. **ISO 与系统模板**：每行填写一个 QCOW2 目录，ISO 填写相应目录存储的 `template/iso` 绝对路径。保存后，点文件旁的「补录 meta」或「编辑 meta」。开通使用 `*-guest.qcow2`；缺少[同名元数据](templates.md)、必填项不全或指纹重复的文件不参与开通和重装。
+3. **存储池**：填写集群内独占的 VMID 范围和新实例的 CPU 型号。按系统盘、数据盘、备份、快照添加池，每池可填多个已在 PVE 注册、支持该用途的目录存储根路径，并分别设置限额和预留。没有单独的数据盘池时随系统盘放置。旧配置的 `provision.store` 和 `backup` 会显示为对应的池；切换前先迁移原池上的实例或备份。
+4. 按需设置 **端口映射与网络灾备**、**线路与地址池** 和 **快照**。磁盘快照跟随原盘，快照池用于运行中快照的内存状态。
+
+如需离线配置，备份 `/var/lib/openqz-pve/pve.json`，将下例 `provision` 合并到原文件，保留本机 `node`、`machines` 以及已有配置。
 
 ```json
-{"node":"pve","machines":[],"provision":{"first":19100,"last":19149,"store":"local-lvm","templates":"/var/lib/openqz-pve/templates","cpuModel":"kvm64"}}
+{"node":"pve","machines":[],"provision":{"first":19100,"last":19149,"store":"os","templates":"/var/lib/openqz-pve/templates","cpuModel":"kvm64"}}
 ```
 
 执行 `chmod 600 /var/lib/openqz-pve/pve.json` 和 `systemctl restart openqz-pve`，检查节点在线，并在宿主机控制台设置网络、存储及镜像。
