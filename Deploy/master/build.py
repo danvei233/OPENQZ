@@ -49,8 +49,11 @@ if __name__=='__main__':
         'Frontend/portal/licenses':ROOT/'Frontend/portal/licenses',
         'openqz.service':ROOT/'Deploy/master/openqz.service',
         'Controller/hyperv.example.json':ROOT/'Controller/hyperv.example.json',
-        **{'docs/images/'+name:ROOT/'docs/images'/name for name in ['hyperv-connect.png','hyperv-code.png']},
-        **{'docs/'+file:ROOT/'docs'/file for file in ['getting-started.md','controller-install.md','templates.md','legacy-import.md','adoption.md','remote-access.md','THIRD_PARTY_NOTICES.md']}})
+        **{'docs/images/'+name:ROOT/'docs/images'/name for name in ['hyperv-connect.png','hyperv-code.png','admin.png','install.png','installed.png','pairing.png','mmui.png']},
+        **{'docs/'+file:ROOT/'docs'/file for file in [
+            'getting-started.md','controller-install.md','templates.md','legacy-import.md','adoption.md',
+            'remote-access.md','THIRD_PARTY_NOTICES.md','migration.md','instances.md','console.md',
+            'operations.md','lightboat.md','lightboat-async.md','overview.md']}})
     bundle('Legacy','openqz-legacy','openqz-import',{
         'migrate-qz.py':ROOT/'Deploy/legacy/migrate-qz.py','export-qz.py':ROOT/'Deploy/export-qz.py',
         'verify-qz.py':ROOT/'Deploy/verify-qz.py','legacy-import.md':ROOT/'docs/legacy-import.md'})

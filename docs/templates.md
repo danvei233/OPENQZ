@@ -1,14 +1,41 @@
-# 制作 OpenQZ 系统模板
+# 镜像注入与 meta 文件
+
+> **发布时必须同时复制镜像和同名 `.meta.json` 文件。** 新被控只根据元数据识别系统。只有磁盘文件、必填信息不完整或同节点指纹重复，都不能用于开通和重装。主控的「系统镜像（轻舟）」只供旧被控使用。
+
+## 准备干净的系统盘
 
 下载发行附件 `OpenQZ-GuestInjector-amd64.zip`。一个压缩包覆盖 Hyper‑V 和 PVE，内含 Windows、Linux 的 amd64 Agent 与 Supervisor，以及 Hyper‑V 离线辅助盘。宿主机上的新控制器应已配对、启用 GuestService 和首次注册。工具在独立副本里安装服务，实例首次开机再生成自己的私钥和证书。
 
 先选一份已关机、文件系统正常的干净系统盘，清理原来宾身份、机器专属密钥、固定 IP 和旧管理服务，另存原盘。预留至少两份系统盘的可用空间。在工作目录制作，验收后再发布。校验发行版的压缩包 SHA‑256 后解压，进入解压目录。
 
-## 先确定系统指纹
+## 写好 meta 文件
 
-为每个系统版本指定一个显示名称和一个稳定的系统指纹。例如显示名称为 “Windows 11 专业版”，指纹为 `WIN11-ac1bf6`。同一系统在不同节点、不同平台发布时复用同一个指纹。主控据此生成数字编号；改名、移动镜像时请保留原指纹。节点内不允许重复，大小写视为相同。指纹以英文字母或数字开头，其余字符允许英文字母、数字和 `._+-`。
+新版注入工具会根据命令中的显示名称、系统指纹和实际磁盘信息生成 meta。**你负责选择正确的系统类型和指纹，并核对生成的内容。** 已经注入过来宾服务的旧模板不必为了补字段重新注入，在「宿主机设置 → ISO 与系统模板」用「补录 meta」或「编辑 meta」即可。保存会写入镜像旁的文件。
 
-控制器只读取镜像旁边的 `完整文件名.meta.json`，例如 `debian12-guest.vhdx.meta.json`。系统类型、显示名称和系统指纹须显式填写。系统盘另需启动代数和虚拟容量（字节）。示例：
+### 文件放在哪里
+
+在镜像的**完整文件名后**加上 `.meta.json`，不能去掉 `.qcow2` 或 `.vhdx`。下面是同一系统分别放在两台宿主机上的例子：
+
+```text
+PVE 模板目录/
+  debian12-guest.qcow2
+  debian12-guest.qcow2.meta.json
+Hyper-V 模板目录/
+  debian12-guest.vhdx
+  debian12-guest.vhdx.meta.json
+```
+
+### 哪些字段必填
+
+| 字段 | 怎么填 |
+| --- | --- |
+| `guestOs` | 系统类型：`windows`、`linux` 或 `other`。按来宾实际系统填写。 |
+| `displayName` | 面板给客户看的名称，例如 `Debian 12`。 |
+| `systemId` | 稳定的系统指纹，例如 `DEBIAN12-34a9c1` 或 `WIN11-ac1bf6`。不填财务数字编号。 |
+| `generation` | **系统盘必填**。按实际启动方式填写：1 代为 BIOS，2 代为 UEFI。下文 PVE 脚本使用 SeaBIOS。 |
+| `virtualSize` | **系统盘必填**。虚拟容量，单位字节。不要填压缩后的文件大小或宿主机上的实际占用。 |
+
+以下是 **30 GiB、BIOS 启动**的 Debian 系统盘示例。手工补录时，PVE 用 `qemu-img info --output=json` 查看 `virtual-size`，Hyper-V 用 `Get-VHD` 查看 `Size`，按实际数值填写。
 
 ```json
 {
@@ -24,13 +51,14 @@
 
 `guestOs` 可填 `linux`、`windows` 或 `other`。`osType` 和 `tags` 可选；Linux 可用 `osType` 明确标注 `debian`、`ubuntu`、`centos`、`almalinux` 或 `rocky`。`fingerprint` 是 `systemId` 的兼容写法；若两者都有，值必须一致。ISO 同样需要同名元数据，例如 `rescue.iso.meta.json` 可写 `{"guestOs":"other","displayName":"系统救援盘","systemId":"RESCUE-01"}`。
 
-旧模板在 **宿主机设置 → ISO 与系统模板** 中点「补录 meta」，已有元数据可点「编辑 meta」。保存写入对应文件旁的 JSON。缺失、无效或重复的条目只在设置中列出。系统类型以元数据为准，目录名、文件名和旧的手工归属均不参与判断。
+### 怎样保持财务镜像编号稳定
 
-指纹符如 `WIN11-ac1bf6`，首位为字母或数字，其余可用英文字母、数字、`.`、`_`、`+`、`-`，不区分大小写，不限制为固定长度。单个 meta 文件上限 64 KiB。同一版本跨节点、跨平台应复用相同指纹；需要独立发布的变体请使用不同指纹。在同一个节点内，同一指纹只能出现一次。
+- **同一系统、不同节点**：复用相同指纹。文件名、平台和显示名称可以不同。两个需要独立出售的版本使用不同指纹。
+- **同一节点**：同一个指纹只能出现一次，大小写视为相同。旧镜像需要留档时，把它和 meta 一起移到扫描目录之外。
+- **命名规则**：以英文字母或数字开头，其余可用英文字母、数字和 `._+-`。指纹不要求固定长度。单个 meta 文件不能超过 64 KiB。
+- **已有财务订单**：先备份 meta 和主控数据库，在「线路 → 节点镜像」记录系统标识和财务编号。把原标识写进 `systemId`，更新后再核对编号并同步商品。编号由各自主控持久保存，另建空库不保证得到相同编号。
 
-**升级顺序**：先备份原 meta 和主控数据库，在「线路 → 节点镜像」记录原系统标识及财务编号，沿用该标识填写 `systemId`，再更新被控和主控。最后在两端核对镜像数量及[财务编号](lightboat.md)。主控按指纹在数据库中维护数字编号，修改显示名不换号；不同主控的空库不会自动生成相同编号。
-
-## Hyper‑V：独立 VHDX
+## Hyper-V：独立 VHDX
 
 在安装 Hyper‑V 管理模块的 Windows 宿主机上打开管理员 PowerShell。检查源盘未挂载，`ParentPath` 为空；检查点或差分盘先在单独的工作区整理成独立副本。输出目录需存在，目标文件及 `.meta.json` 使用新名称。按原盘实际启动方式选择 `-Generation 1`（BIOS）或 `2`（UEFI），此参数写入元数据。
 
@@ -60,6 +88,7 @@ mkdir -p /srv/openqz-work
 qemu-img info /srv/source/debian12.qcow2
 bash inject-linux.sh /srv/source/debian12.qcow2 payload /srv/openqz-work/debian12-guest.qcow2 'Debian 12' 'DEBIAN12-34a9c1'
 qemu-img check /srv/openqz-work/debian12-guest.qcow2
+cat /srv/openqz-work/debian12-guest.qcow2.meta.json
 ```
 
 脚本将副本连接到隔离的 QEMU，使用本机内核和临时 initramfs 处理 ext4、XFS 或 LVM，写入 `/opt/openqz` 及 systemd 服务。先核对输出的发行版信息。加密盘、跨盘卷组、独立 `/usr` 和 UEFI 布局请先在专用环境验证适配。
@@ -78,11 +107,12 @@ genisoimage -J -R -V OPENQZ_GMK -o /var/lib/vz/template/iso/openqz-guest.iso pay
 qm config 9001
 python3 inject-windows.py 9001 /srv/openqz-work/server2022-guest.qcow2 'Windows Server 2022' 'WIN2022-b321c2'
 qemu-img check /srv/openqz-work/server2022-guest.qcow2
+cat /srv/openqz-work/server2022-guest.qcow2.meta.json
 ```
 
 ## 发布与验收
 
-1. 核对原盘哈希、目标盘健康及同名 `.meta.json` 的系统类型、显示名称、系统指纹、启动代数和虚拟容量。将镜像和元数据一起放到目标控制器的 Hyper‑V `mediaRoots` 或 PVE `provision.templates` 目录，刷新宿主机模板列表，核对测试线路的镜像权限。
+1. 核对原盘哈希、目标盘健康及同名 `.meta.json` 的系统类型、显示名称、系统指纹、启动代数和虚拟容量。将镜像和元数据一起放到目标控制器的 Hyper‑V `mediaRoots` 或 PVE `provision.templates` 目录，刷新宿主机模板列表，在主控「线路 → 节点镜像」核对系统指纹、节点、编号和可用状态。
 2. 用新实例试开机，保留模板母盘离线。检查 Guest 注册、持续心跳、交互终端、文件传输、改密、静态 IP 与 DNS、网关、外部 SSH/RDP、重启重连。再开第二台，核实两台分配到不同的 VM 身份与地址。
 3. Hyper‑V 控制、救援、文件、注册端口依次为 `47123/47124/47125/47126`，PVE 为 `48123/48124/48125/48126`。这些是原生虚拟化通道。Hyper‑V 模板默认放行救援 22 或 3389 以及 80、443；PVE 的 `rescue_all_ports=true` 由控制器按映射选择端口。模板启用命令执行和终端，按宿主机权限授予操作员访问。
 4. 上线后保留上一版模板及元数据；回退时先暂停新开通，恢复旧文件关联，再用测试实例复查。已有实例单独处理。

@@ -1,0 +1,16 @@
+{
+  "name": "vitepress-theme-tdesign",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "exports": {
+    ".": "./index.mjs",
+    "./search": "./search.mjs"
+  },
+  "peerDependencies": {
+    "vitepress": "^1.6.4",
+    "tdesign-icons-vue-next": "^0.4.12",
+    "tdesign-vue-next": "^1.21.1",
+    "vue": "^3.5.0"
+  }
+}

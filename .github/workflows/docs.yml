@@ -1,0 +1,81 @@
+name: Documentation
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'LICENSE', '.github/workflows/docs.yml']
+  pull_request:
+    paths: ['docs/**', 'LICENSE', '.github/workflows/docs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - run: npm run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: docs-site
+          path: docs/.vitepress/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: update-docs-branch
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: pages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: site
+      - name: Publish static files to Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -s site/index.html && test -s site/LICENSE
+          touch site/.nojekyll
+          cd pages
+          git fetch --no-tags --depth=1 origin main "$GITHUB_SHA"
+          if ! git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- docs LICENSE .github/workflows/docs.yml; then
+            echo "Documentation changed on main; skipping outdated build."
+            exit 0
+          fi
+          git --work-tree="$GITHUB_WORKSPACE/site" add --all --force
+          if ! git diff --cached --quiet; then
+            git -c user.name="$(git log -1 --format=%an "$GITHUB_SHA")" \
+                -c user.email="$(git log -1 --format=%ae "$GITHUB_SHA")" \
+                commit -m "Publish documentation from $GITHUB_SHA"
+            git push origin HEAD:gh-pages
+          fi
+          # A push made with GITHUB_TOKEN does not itself start a Pages build.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"

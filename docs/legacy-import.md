@@ -2,6 +2,8 @@
 
 适合刚完成 `/install` 的空主控。导入的 KVM 和 Hyper-V 实例继续由轻舟被控（Legacy）管理。工具只读轻舟 MySQL，在 OpenQZ 写入主控记录。迁移期间虚拟机继续运行，工具全程离线处理节点数据。后续如需切换到新被控，请单独安排接管。
 
+> **先预检，不要一开始就执行 `--apply`。** 预检完成后先核对客户、机器和端口冲突。导入不会把虚拟机交给新被控。
+
 ## 准备
 
 1. 在目标 OpenQZ 完成 `/install`，保留首次安装的管理员、默认开通模板和 `openqz.json`。目标数据库支持 SQLite、MySQL 和 PostgreSQL。SQLite 使用普通文件路径。停止目标主控，备份配置文件和目标数据库。
@@ -9,7 +11,7 @@
 3. `--source` 指向轻舟程序目录。工具读取 `.env` 的 `[DATABASE]` 段或 `database.*` 项，缺失项从 `config/database.php` 的 `env(...)` 默认值补齐。也可以建一个仅含 `.env` 的私有目录，填写 `hostname`、`hostport`、`database`、`username`、`password`、`prefix`。建议使用具备读取表、视图和触发器权限的专用账号。
 4. 源库需支持 `JSON_OBJECT`、`JSON_ARRAY` 和一致性只读事务，转换表使用 InnoDB。正式导入前暂停轻舟的写入入口和定时任务，等在途任务结束。SQL 备份和 JSON 快照分别读取，保持停写直到完成切换。
 
-## 执行
+## 只读预检
 
 在私有目录中运行。预检默认开启：目标库只读，试写使用内存 SQLite，终端给出归档目录、数量及警告。
 
@@ -17,11 +19,15 @@
 python3 migrate-qz.py --source /srv/qingzhou --config /opt/openqz-master/openqz.json --dry-run
 ```
 
+## 正式导入
+
 核对 `report.json` 的 `source`、`imported` 和 `warnings`。确认源端已停写后，用一条命令重新备份、转换和正式导入：
 
 ```bash
 python3 migrate-qz.py --source /srv/qingzhou --config /opt/openqz-master/openqz.json --apply
 ```
+
+### 两台服务器不能直接互联时
 
 源端与目标端分离部署时，可在源端执行 `mkdir -m 700 snapshot` 和 `python3 export-qz.py /srv/qingzhou snapshot`。将快照通过私有通道传到目标主机，使用 `--source /secure/snapshot/legacy-rows.json` 代替轻舟目录。此模式只需 Python 和发布包，支持对同一份快照预检和正式导入。JSON 上限为 128 MiB。
 

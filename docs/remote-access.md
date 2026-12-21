@@ -1,4 +1,15 @@
-# 新控制器远程连接
+# 网页远程连接与排查
+
+如果要操作已经启动的系统，Windows 选择远程桌面（RDP），Linux 选择 SSH。需要查看开机画面时选辅助控制台。先用主控中转验证连接，再按需配置节点直连。
+
+## 连接失败时先查哪里
+
+| 现象 | 建议检查 |
+| --- | --- |
+| 所有方式都无法打开 | 查看主控中的节点状态、账号权限、实例到期和锁定状态。反向代理需要支持 WebSocket。 |
+| 能看到启动画面，无法登录系统 | 确认系统已经启动、远程服务正在监听、系统账号和密码正确。 |
+| 中转正常，直连失败 | 核对节点域名、证书、入口端口和映射。切回中转后再做对照。 |
+| 画面静止且带宽很低 | 先移动窗口。若画面仍无变化，对照最后收包时间、帧率和采样时钟。 |
 
 ## 会话诊断
 
@@ -70,4 +81,4 @@ Hyper-V 控制台、PVE 控制台和 Web RDP 共用同一套 Windows App 操作�
 
 更新 FreeRDP kit 时，在 `rdp/sdl-freerdp.js` 和 `rdp/jspi/sdl-freerdp.js` 的 AV1、H.264/HEVC 两处解码器创建点保留 `new (Module.oqzVideoDecoder||VideoDecoder)(...)`，以接入 `app.js` 的会话级解码策略与首帧回退。
 
-`Frontend/portal/public/remote` 随 Vite 复制，无需在浏览器下载构建工具。`rdp` 采用 congzhangzh/freerdp-web 官方 kit `web-20261213.3-1e569726383a`，页面源码提交 `1b8db96928cf`，JSPI 和 Asyncify 版本均保留。`ssh` 采用 c2FmZQ/sshterm 的 `sshterm-docroot-v0.15.0`。`vnc` 直接加载已有 `/vnc/rfb.js`。Vue 界面、触控、键盘和终端组件来自 WindowsApp-Vue-Shadcn，按 `Frontend/remote-ui/README.md` 预编译到 `remote/windows`。各自许可证随包分发。更新时保留 rdp/index.html、rdp/app.js、ssh/index.html、ssh/ssh.mjs 中的窗口适配。静态服务对 `/remote/` 发送 COOP/COEP，`.mjs` 用 `text/javascript`，`.wasm` 用 `application/wasm`，建议反代专门为 WASM 开启 gzip。当前线上 Nginx 配置为 `/www/server/panel/vhost/nginx/extension/openqz/remote-wasm.conf`。
+`Frontend/portal/public/remote` 随 Vite 复制，无需在浏览器下载构建工具。`rdp` 采用 congzhangzh/freerdp-web 官方 kit `web-20261213.3-1e569726383a`，页面源码提交 `1b8db96928cf`，JSPI 和 Asyncify 版本均保留。`ssh` 采用 c2FmZQ/sshterm 的 `sshterm-docroot-v0.15.0`。`vnc` 直接加载已有 `/vnc/rfb.js`。Vue 界面、触控、键盘和终端组件来自 WindowsApp-Vue-Shadcn，按 `Frontend/remote-ui/README.md` 预编译到 `remote/windows`。各自许可证随包分发。更新时保留 rdp/index.html、rdp/app.js、ssh/index.html、ssh/ssh.mjs 中的窗口适配。静态服务对 `/remote/` 发送 COOP/COEP，`.mjs` 用 `text/javascript`，`.wasm` 用 `application/wasm`，建议反代专门为 WASM 开启 gzip。

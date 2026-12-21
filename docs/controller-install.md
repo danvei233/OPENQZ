@@ -1,6 +1,8 @@
 # 宿主机控制器安装与配对
 
-每台宿主机安装一份对应平台的控制器。先确认宿主机能访问主控的 HTTPS 地址、信任证书链、时间已同步。下面用 `https://panel.example.com` 表示主控根地址，按实际情况替换，可含端口。反向代理需要将 `/api/v1/controller/` 转到主控 API，并允许 `/api/v1/controller/channel` 升级为 WebSocket。控制器主动连接主控。
+**每台宿主机只需安装对应平台的控制器。** Proxmox VE（下文简称 PVE）使用安装脚本，Windows Hyper-V 使用 MSI 安装包。两种平台最后都要回到管理台确认配对。
+
+先确认宿主机能访问主控的 HTTPS 地址、信任证书链、时间已同步。下面用 `https://panel.example.com` 表示主控根地址，按实际情况替换，可含端口。反向代理需要将 `/api/v1/controller/` 转到主控 API，并允许 `/api/v1/controller/channel` 升级为 WebSocket。控制器主动连接主控。
 
 ## Proxmox VE
 
@@ -50,7 +52,7 @@ MSI 注册 `openqz-host-controller` 服务和 Hyper-V 通信服务。初始化�
 ## 主控确认
 
 1. 保持宿主机窗口或终端打开，进入主控管理台的「节点 → 添加宿主机」。
-2. 在 5 分钟内输入六位码，提交后等待桌面窗口进入控制台，或等终端显示宿主机 ID 和服务启动结果。配对超时可重新生成或运行安装脚本。
+2. 选择地区、线路和对应资源节点，再在 5 分钟内输入六位码，提交后等待桌面窗口进入控制台，或等终端显示宿主机 ID 和服务启动结果。配对超时可重新生成或运行安装脚本。
 3. 刷新宿主机列表，确认节点在线，核对宿主机名称、地区和线路。首次配置的管理清单为空；在开放开通业务前配置存储、镜像和网络，按需绑定已有 VM。
 
 | 项目 | PVE | Hyper-V |
@@ -58,9 +60,11 @@ MSI 注册 `openqz-host-controller` 服务和 Hyper-V 通信服务。初始化�
 | 状态目录 | `/var/lib/openqz-pve` | `%ProgramFiles%\OpenQZ Controller\state` |
 | 程序 | `/opt/openqz-pve/controller` | `%ProgramFiles%\OpenQZ Controller\openqz-controller.exe` |
 | 原生通道：控制 / 救援 / 文件 / 注册 | VSOCK 48123 / 48124 / 48125 / 48126 | HVSocket 47123 / 47124 / 47125 / 47126 |
-| 资源配置 | 下方 PVE 配置示例 | [存储池、网卡和 VM 绑定](../Controller/hyperv.example.json) |
+| 资源配置 | 下方 PVE 配置示例 | [存储池、网卡和 VM 绑定](https://github.com/danvei233/OPENQZ/blob/main/Controller/hyperv.example.json) |
 
 原生通道端口与来宾模板保持一致。通过控制台保存的设置即时生效，直接编辑配置文件后需重启对应服务。示例中的主机名、磁盘路径和资源 ID 请换成本机值。Guest 首次注册和制模见 [模板教程](templates.md)。
+
+![管理台添加宿主机，输入配对码](images/pairing.png)
 
 ### PVE 开通资源示例
 
@@ -88,6 +92,10 @@ MSI 注册 `openqz-host-controller` 服务和 Hyper-V 通信服务。初始化�
 如果节点使用 Linux 网桥且不启用集群防火墙，可在 `pve.json` 顶层添加 `"bridgeFirewall": true`，确认 `/usr/sbin/nft` 和内核的 nftables bridge 支持可用，再重启被控。此模式按虚拟机 UUID 建立单独的 `bridge oqz_…` 表，入站、出站只匹配该 VM 绑定的 tap 网卡。默认放行未匹配的流量，优先级数字越小越先匹配。它不修改宿主机防火墙，也不会覆盖其他防火墙的拒绝策略。
 
 规则由被控从本机数据库恢复。切换模式前，在原模式删除面板下发的规则并备份，切换后重新添加。重启被控后可用 `nft list tables` 检查，再从独立来源测试目标端口。若有其他服务重载整个 nftables 规则集，需要重启被控恢复规则。此模式不适用于绕过 Linux 网桥的直通网卡。
+
+## 开通前检查
+
+在两种平台上都要检查系统盘、数据盘、虚拟网络和容量限额。将[镜像与同名 meta 文件](templates.md)放到宿主机配置的模板目录。确认「线路 → 节点镜像」能看到正确系统后，再[开通第一台云主机](instances.md)。
 
 ## 日常维护
 

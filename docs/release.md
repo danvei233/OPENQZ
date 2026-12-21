@@ -4,7 +4,7 @@
 
 推送 `vX.Y.Z` 或 `VX.Y.Z` 标签会自动发布。工作流保留标签的大小写，只把数字部分传给打包脚本。三个数字的上限分别为 255、255、65535。已有发布页会保留标题和说明，只补传缺少的附件。同名附件的 SHA-256 与本次构建不一致或无法核实时，工作流会停止，不会覆盖文件。
 
-**重建已有标签**
+## 重建已有标签
 
 1. 打开 [Build and release](https://github.com/danvei233/OPENQZ/actions/workflows/release.yml)，点击 **Run workflow**，在 **Use workflow from** 选择 `main`。这样能用最新的工作流构建旧版源码。
 2. 在 `tag` 输入原始标签，例如 `V1.0.1`。两个平台都会使用该标签指向的同一份源码。
@@ -12,7 +12,7 @@
 
 仅发布任务有写权限，无需保存个人令牌。私有仓库的附件沿用仓库访问权限。
 
-**创建新版本**
+## 创建新版本
 
 发布前先在 Actions 确认目标提交的 Build and release 任务通过，下载 `linux-and-tools`、`windows-msi`、`SHA256SUMS` 并验收。确定版本号后执行（仅示例）：
 
@@ -21,7 +21,9 @@ git tag -a v1.0.0 -m 'OpenQZ 1.0.0' <已验收提交>
 git push origin v1.0.0
 ```
 
-源码构建先按[开发文档的构建与验证步骤](development.md#构建与验证)构建管理台、远程 UI、六种 CLI 和 MMUI，保留生成的 `dist`。在仓库根目录执行以下命令（Linux、Python 3.13、PowerShell 7、Go 1.26、Node 24、OpenSSL）：
+## 本地打包与验收
+
+先按[开发文档的构建与验证步骤](development.md#构建与验证)构建管理台、远程 UI、六种 CLI 和 MMUI，保留生成的 `dist`。在仓库根目录执行以下命令（Linux、Python 3.13、PowerShell 7、Go 1.26、Node 24、OpenSSL）：
 
 ```bash
 python Deploy/controller/build.py pve --version 1.0.0 --out dist

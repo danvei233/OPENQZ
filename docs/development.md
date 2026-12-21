@@ -1,6 +1,6 @@
 # OpenQZ 开发与配置参考
 
-使用已编译的主控包，请直接按 [README 的网页安装步骤](../README.md) 操作。本文供源码开发、已有环境变量部署和发布维护使用。
+使用已编译的主控包，请直接按 [主控安装教程](getting-started.md) 操作。本文供源码开发、已有环境变量部署和发布维护使用。
 
 ## 项目目录
 
@@ -10,7 +10,7 @@
 | `Backend/internal/master` | 实例、节点、授权、资源目录、到期策略等业务用例 |
 | `Backend/internal/store` | SQLite、MySQL、PostgreSQL 持久化适配 |
 | `Backend/internal/qz` | QZ KVM、Hyper-V 节点及回调协议 |
-| [`Controller`](../Controller/README.md) | 新宿主机控制器：Hyper-V、Proxmox VE、GuestService、控制台及插件 |
+| [`Controller`](https://github.com/danvei233/OPENQZ/blob/main/Controller/README.md) | 新宿主机控制器：Hyper-V、Proxmox VE、GuestService、控制台及插件 |
 | `Frontend/admin` | 基于 Whbbit1999/shadcn-vue-admin 的管理台，源码随仓库一起检出 |
 | `Frontend/portal` | 从本地 MMUI 完整复制并适配的用户台 |
 | `Frontend/remote-ui` | Web RDP、VNC 和 SSH 会话界面，构建时同步到用户台 |
@@ -18,11 +18,8 @@
 | `domain` | 主控与被控共享的领域模型 |
 | `Backend/cmd/oqc`、`Deploy` | 实例 CLI、发布及迁移工具 |
 | [网页远程连接](remote-access.md) | 直连、中转、证书配置及会话诊断 |
-| [功能清单](FEATURE_INVENTORY.md) | 功能清单、实现状态和现场验收记录 |
-| [Hyper-V 在线接管手册](hyperv-online-handoff.md) | 轻舟存量接管、Windows 在线补装 Guest、R620 例外和回滚 |
-| [MMUI 网页控制台方案](mmui-web-console.md) | Hyper-V VMConnect、PVE noVNC、交互设计和验收目标 |
 
-## 开发环境 / 原环境变量部署
+## 准备开发环境
 
 完整构建使用 Go 1.26、Node.js 22.15 及以上、npm、Python 3 和管理台 `package.json` 指定的 pnpm。Go 模块通过相对路径引用本仓库的共享代码，请保留目录结构。
 
@@ -139,11 +136,8 @@ QZ 回调地址为 `POST /api/callback/index`，也兼容 `/api/callback` 和 `/
 
 管理台覆盖控制台、多工作区、实例开通与配置、批量操作、管理员、权限组、客户、节点、资源目录、IP 管理、到期规则、任务、日志和站点设置。用户台保留 MMUI 页面及 Ant Design Vue，接入监控、电源、重装、VNC、ISO、密码、时间、快照、备份及网络规则。
 
-裸金属、虚拟主机和数据库托管功能已移除。轻舟业务数据可用独立的 Legacy 工具导入。两台真实节点的验收结果及已知问题见 [功能清单](FEATURE_INVENTORY.md)。
-
 第三方来源与许可证见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
-
-### 实例 Agent CLI
+## 构建实例命令行工具 oqc
 
 发布前在仓库根目录执行 `python Deploy/build-oqc.py`，再构建用户台，保留 `dist/downloads/oqc`。由主控托管静态目录，外层代理将 `/downloads/oqc/` 原样转给主控并保留原 Host 和查询参数。`/downloads/oqc/AGENT.md` 随主控编译，按请求域名生成 API 和下载地址。开发时在 `Backend` 运行 `go run ./cmd/oqc --help`。

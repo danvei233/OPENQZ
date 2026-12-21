@@ -1,4 +1,8 @@
-# Third party notices
+# 第三方许可与来源
+
+OpenQZ 的原创部分采用 [MITNC-1.0](https://github.com/danvei233/OPENQZ/blob/main/LICENSE)。下列上游项目保留各自的许可条款。
+
+## 管理台模板
 
 The administration application is based on a Git checkout of `Whbbit1999/shadcn-vue-admin` under `Frontend/admin`. OpenQZ uses its Vue, shadcn-vue, layout and component implementation for the administration interface.
 
@@ -7,7 +11,9 @@ The administration application is based on a Git checkout of `Whbbit1999/shadcn-
 - Upstream license: MIT
 - License file: `Frontend/admin/LICENSE`
 
-OpenQZ's ECS portal includes both MMUI applications from the local `D:\mui3\MMUI-project` checkout. The `MMUI-V2X` console and `LoginUI` sources are copied under `Frontend/portal/src/mmui` and `Frontend/portal/src/mmui-login`, with their public assets under `Frontend/portal/public`. The original source repository remains unchanged.
+## MMUI 客户面板
+
+OpenQZ includes MMUI-V2X and LoginUI under `Frontend/portal/src/mmui` and `Frontend/portal/src/mmui-login`. Their public assets are under `Frontend/portal/public`.
 
 - Project: [danvei233/MMUI](https://github.com/danvei233/MMUI)
 - Author: 丁薇
