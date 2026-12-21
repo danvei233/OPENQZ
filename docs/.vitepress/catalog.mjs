@@ -7,6 +7,11 @@ export const sections = [
     ['制作镜像与填写 meta', 'templates'],
     ['开通第一台云主机', 'instances']
   ]],
+  ['被控与宿主机', [
+    ['PVE 被控设置', 'pve-settings'],
+    ['Hyper-V 被控设置', 'hyperv-settings'],
+    ['被控控制台图解', 'controller-tour']
+  ]],
   ['日常操作', [
     ['客户面板与命令行', 'console'],
     ['远程连接与排查', 'remote-access'],

@@ -29,6 +29,7 @@ OpenQZ 是一套可自行部署的云主机管理平台。你可以把 **Proxmox
 主控提供网页、接口、账号和任务记录。每台宿主机上的控制器（被控）主动连接主控，负责执行虚拟机操作。镜像里的来宾服务（Guest）则负责在系统内配置网络、改密和提供终端等能力。
 
 - **全新安装**：[安装主控](docs/getting-started.md) → [接入宿主机](docs/controller-install.md) → [制作镜像](docs/templates.md) → [开通第一台云主机](docs/instances.md)。
+- **配置被控**：[PVE 设置](docs/pve-settings.md) · [Hyper-V 设置](docs/hyperv-settings.md) · [控制台图解：存储、GuestAgent、端口映射和 Web 建站](docs/controller-tour.md)。
 - **已有轻舟**：先阅读[迁移路线](docs/migration.md)。导入旧库要使用刚初始化的空主控，请在添加节点前完成。
 - **开发与集成**：[小黑财务](docs/lightboat.md) · [异步任务接口](docs/lightboat-async.md) · [源码结构和开发环境](docs/development.md) · [构建与发布](docs/release.md)。
 

@@ -16,16 +16,19 @@ landing:
       links:
         - [安装主控与初始化, /getting-started]
         - [配对 PVE 或 Hyper-V, /controller-install]
-        - [开通第一台云主机, /instances]
-    - title: 镜像与模板
+        - [PVE 被控设置, /pve-settings]
+        - [Hyper-V 被控设置, /hyperv-settings]
+    - title: 镜像与开通
       icon: layers
       links:
         - [填写 meta 和系统指纹, /templates]
         - [制作 Hyper-V 镜像, /templates#hyper-v-独立-vhdx]
         - [制作 PVE 镜像, /templates#pve-独立-qcow2]
+        - [开通第一台云主机, /instances]
     - title: 使用与维护
       icon: desktop
       links:
+        - [被控控制台图解, /controller-tour]
         - [客户面板和命令行, /console]
         - [网页远程与连接诊断, /remote-access]
         - [升级、恢复与到期策略, /operations]

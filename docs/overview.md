@@ -15,7 +15,7 @@ OpenQZ 把多台物理服务器上的虚拟机放到同一个网页管理。管�
 ## 管理员如何交付一台机器
 
 1. [安装主控](getting-started.md)，用管理员账号进入 `/admin/`。只体验界面时，可以先停在这里。
-2. [安装控制器](controller-install.md)，把每台宿主机接入相应的地区和线路。
+2. [安装控制器](controller-install.md)，把每台宿主机接入相应的地区和线路。按 [PVE](pve-settings.md) 或 [Hyper-V](hyperv-settings.md) 教程配置资源，参照[控制台图解](controller-tour.md)检查用量和网络。
 3. 规划系统盘、数据盘和网络。[注入来宾服务](templates.md)，将镜像和它的元数据文件放到一起。
 4. [开通测试实例](instances.md)，在任务中心核对结果，从客户账号验证登录和远程连接。
 5. 上线前设置[备份、升级安排和到期策略](operations.md)。对接外部销售系统时，按[小黑财务教程](lightboat.md)同步线路与可售镜像。
