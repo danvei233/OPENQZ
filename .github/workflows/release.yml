@@ -175,7 +175,7 @@ jobs:
           try {
             $svc = Get-Service openqz-host-controller -ErrorAction Stop
             if ($svc.Status -ne 'Stopped') { throw 'Controller started before pairing' }
-            foreach ($file in 'Initialize.ps1','openqz-controller.exe','openqz-desktop.exe','guest-service.json','openqz-pki.exe') {
+            foreach ($file in 'Initialize.ps1','openqz-controller.exe','openqz-desktop.exe','guest-service.json','openqz-pki.exe','LICENSE.txt') {
               if (!(Test-Path "$dir\$file")) { throw "Missing $file" }
             }
             $shell = New-Object -ComObject WScript.Shell

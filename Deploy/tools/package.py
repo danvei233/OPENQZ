@@ -94,6 +94,7 @@ def templates(guest, tmp, cache):
 
 
 def publish(path, files):
+    files = {**files, 'LICENSE': (ROOT / 'LICENSE').read_bytes()}
     sums = {key: digest(value) for key, value in files.items()}
     manifest = ''.join(f'{value}  {key}\n' for key, value in sums.items()).encode()
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:

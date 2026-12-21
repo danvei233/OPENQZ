@@ -37,6 +37,9 @@
         <Component Id="GuestDefaults" Guid="*">
           <File Source="$(Payload)\guest-service.json" />
         </Component>
+        <Component Id="ProjectLicense" Guid="*">
+          <File Source="$(Payload)\LICENSE" Name="LICENSE.txt" />
+        </Component>
         <Component Id="Initialization" Guid="*">
           <File Id="Initialize" Source="$(Source)\Initialize.ps1" KeyPath="yes" />
         </Component>
@@ -54,6 +57,7 @@
       <ComponentRef Id="HostService" />
       <ComponentRef Id="Pki" />
       <ComponentRef Id="GuestDefaults" />
+      <ComponentRef Id="ProjectLicense" />
       <ComponentRef Id="Initialization" />
       <ComponentRef Id="Desktop" />
     </Feature>

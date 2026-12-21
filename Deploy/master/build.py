@@ -24,7 +24,7 @@ def bundle(label, directory, binary, files):
             info.mode=0o755 if info.isdir() or info.name==directory+'/'+binary or info.name.endswith('.sh') else 0o644
             return info
         with tarfile.open(Path(temp)/name,'w:gz',compresslevel=6) as archive:
-            for dest,src in {binary:exe,**files}.items():
+            for dest,src in {binary:exe,'LICENSE':ROOT/'LICENSE',**files}.items():
                 archive.add(src,directory+'/'+dest,filter=permissions)
         (Path(temp)/name).replace(OUT/name)
     print(name,flush=True)
@@ -45,6 +45,8 @@ if __name__=='__main__':
             raise ValueError(path)
     bundle('Master','openqz-master','openqz',{
         'web':PORTAL,'web/admin':ADMIN,'start.sh':ROOT/'Deploy/master/start.sh',
+        'Frontend/admin/LICENSE':ROOT/'Frontend/admin/LICENSE',
+        'Frontend/portal/licenses':ROOT/'Frontend/portal/licenses',
         'openqz.service':ROOT/'Deploy/master/openqz.service',
         'Controller/hyperv.example.json':ROOT/'Controller/hyperv.example.json',
         **{'docs/images/'+name:ROOT/'docs/images'/name for name in ['hyperv-connect.png','hyperv-code.png']},

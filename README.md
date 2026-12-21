@@ -1,5 +1,7 @@
 # OpenQZ · 云主机管理平台
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 OpenQZ 让你用一套网页管理 **Proxmox VE 和 Windows Hyper‑V** 上的云主机。管理员可以接入宿主机、分配网络和存储、开通实例；客户可以在 MMUI 自助重装、远程连接、做快照和备份。已有轻舟业务也可以先导入原有记录，继续使用旧被控。
 
 **首次安装：** 启动主控 → 打开 [http://127.0.0.1:8080/install](http://127.0.0.1:8080/install) → 创建管理员。向导会自动生成 **`openqz.json`**，无需手写配置。
@@ -113,3 +115,9 @@ ssh -N -L 8080:127.0.0.1:8080 user@server.example.com
 | 制作 Windows / Linux 模板 | [GuestInjector](docs/templates.md) · Hyper‑V VHDX 与 PVE QCOW2 |
 | 部署、升级和恢复 | [主控使用手册](docs/getting-started.md) · [被控安装与维护](docs/controller-install.md) |
 | 参与开发与发布 | [源码结构与开发配置](docs/development.md) · [构建与发布](docs/release.md) · [第三方声明](docs/THIRD_PARTY_NOTICES.md) |
+
+## 许可证
+
+除另有声明外，OpenQZ 的原创代码和文档采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。该协议允许商业使用，但不向 Anthropic 及第 2 条列明的其他主体授权。再分发时须保留版权声明、许可声明和第 2 条限制。
+
+MMUI 继续适用 GPL-3.0，管理台上游模板继续适用 MIT。其他第三方组件按各自许可证使用，详见[第三方声明](docs/THIRD_PARTY_NOTICES.md)。

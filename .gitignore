@@ -6,6 +6,7 @@ openqz.json.pending
 openqz.env
 remote-acme.json
 !/.gitattributes
+!/LICENSE
 !/README.md
 !/Backend/
 !/Controller/

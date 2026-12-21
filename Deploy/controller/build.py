@@ -27,6 +27,7 @@ def version(value):
 
 
 def build_payload(work, windows):
+    shutil.copyfile(CONTROLLER.parent / "LICENSE", work / "LICENSE")
     panel = CONTROLLER / "panelweb"
     npm = "npm.cmd" if os.name == "nt" else "npm"
     subprocess.run([npm, "ci", "--no-audit", "--no-fund", "--replace-registry-host=always"],
@@ -58,13 +59,13 @@ def build_payload(work, windows):
 def build_pve(work, output, release):
     (work / "VERSION").write_text(release + "\n", encoding="ascii", newline="\n")
     payload = [work / name for name in ("openqz-controller", "openqz-pki", "guest-service.json", "VERSION")]
-    payload += [HERE / "install.sh", HERE / "openqz-pve.service"]
+    payload += [HERE / "install.sh", HERE / "openqz-pve.service", work / "LICENSE"]
     with output.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w|") as archive:
             for path in payload:
                 info = tarfile.TarInfo(f"openqz-pve/{path.name}")
                 info.size = path.stat().st_size
-                info.mode = 0o755 if path.suffix in ("", ".sh") and path.name != "VERSION" else 0o644
+                info.mode = 0o755 if path.name in ("openqz-controller", "openqz-pki", "install.sh") else 0o644
                 with path.open("rb") as src:
                     archive.addfile(info, src)
 

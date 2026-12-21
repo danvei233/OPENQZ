@@ -74,6 +74,7 @@ fi
 install -m 0700 "$src/openqz-controller" "$bin/controller.new"
 mv -f "$bin/controller.new" "$bin/controller"
 install -m 0600 "$src/VERSION" "$bin/VERSION"
+install -m 0644 "$src/LICENSE" "$bin/LICENSE"
 install -m 0644 "$src/openqz-pve.service" "$unit"
 systemctl daemon-reload
 systemctl enable openqz-pve.service
