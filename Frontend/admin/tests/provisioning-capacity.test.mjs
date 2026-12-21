@@ -1,6 +1,19 @@
 import { expect, it } from 'vitest'
 
-import { capacityShare, nodeCapacity } from '../src/lib/provisioningCapacity.mjs'
+import { capacityShare, nodeCapacity, systemPools } from '../src/lib/provisioningCapacity.mjs'
+
+it('ranks the best usable directory per system pool and respects explicit roles over labels', () => {
+  const rows = [
+    { poolId: 1, kind: 'data', poolName: 'SSD', available: 900 },
+    { poolId: 2, kind: 'backup', poolName: '系统盘', available: 900 },
+    { poolId: 3, poolName: '数据盘', available: 900 },
+    { poolId: 4, poolName: '系统盘', available: 50 },
+    { poolId: 5, kind: 'system', poolName: '高速', available: 10 },
+    { poolId: 5, kind: 'system', poolName: '高速', available: 100 },
+    { poolId: 6, kind: 'system', error: 'offline', available: 150 },
+  ]
+  expect(systemPools(rows)).toEqual([rows[5], rows[3]])
+})
 
 it('uses configured capacity and the actual matching data volume rather than live load or another disk', () => {
   const node = { options: { host_cpu_cores: 40, host_bandwidth_mbps: 1000, data_path: 'E:\\vms\\data' } }

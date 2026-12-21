@@ -30,6 +30,29 @@ func (billingHub) Query(_ context.Context, host int64, op hostwire.Operation) (h
 	}
 	return hostwire.Outcome{State: "succeeded", Result: json.RawMessage(data)}, nil
 }
+
+type multiPoolHub struct{ billingHub }
+
+func (m multiPoolHub) Query(ctx context.Context, host int64, op hostwire.Operation) (hostwire.Outcome, error) {
+	if op.Action != "storage.pools" {
+		return m.billingHub.Query(ctx, host, op)
+	}
+	return hostwire.Outcome{State: "succeeded", Result: json.RawMessage(`[
+		{"poolId":1,"poolName":"系统盘","kind":"backup","available":999},
+		{"poolId":2,"poolName":"SSD","kind":"data","available":999},
+		{"poolId":3,"poolName":"系统盘","kind":"system","available":50},
+		{"poolId":4,"poolName":"NVMe","kind":"system","available":10},
+		{"poolId":4,"poolName":"NVMe","kind":"system","available":100}
+	]`)}, nil
+}
+
+func TestBillingPicksBestSystemLocationByRole(t *testing.T) {
+	client := &managednode.Client{Hub: multiPoolHub{}}
+	if id, _, _, err := client.BillingPlacement(t.Context(), 1, "nat"); err != nil || id != 4 {
+		t.Fatalf("got pool %d, want 4: %v", id, err)
+	}
+}
+
 func TestLightboatManagedProvision(t *testing.T) {
 	ctx := t.Context()
 	db, e := Open("sqlite", filepath.Join(t.TempDir(), "managed.db"), make([]byte, 32))

@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 
 import { NativeSelect } from '@/components/ui/native-select'
 
+import { systemPools } from '../lib/provisioningCapacity.mjs'
 import Feedback from './Feedback.vue'
 import Button from './ui/Button.vue'
 import Dialog from './ui/Dialog.vue'
@@ -129,7 +130,7 @@ async function save() {
         <label class="field">代数<NativeSelect v-model="form.generation"><option value="2">第 2 代</option><option value="1">第 1 代</option></NativeSelect></label>
         <label class="field">系统类型<NativeSelect v-model="form.guestOs"><option value="linux">Linux</option><option value="windows">Windows</option></NativeSelect></label>
         <label class="field sm:col-span-2">安装介质<NativeSelect v-model="form.mediaId"><option value="">空白磁盘</option><option v-for="item in media.filter(row => row.id > 0)" :key="item.id" :value="String(item.id)">{{ item.name }}</option></NativeSelect></label>
-        <label class="field sm:col-span-2">存储位置<NativeSelect v-model="form.poolId"><option value="">自动选择可用容量最多的位置</option><option v-for="pool in [...new Map(pools.map(row => [row.poolId, row])).values()]" :key="pool.poolId" :value="String(pool.poolId)">{{ pool.poolName }}</option></NativeSelect></label>
+        <label class="field sm:col-span-2">系统盘存储池<NativeSelect v-model="form.poolId"><option value="">自动选择可用容量最多的位置</option><option v-for="pool in systemPools(pools)" :key="pool.poolId" :value="String(pool.poolId)">{{ pool.poolName }}</option></NativeSelect></label>
         <div class="sm:col-span-2 divide-y text-sm">
           <div v-for="location in pools.filter(row => !form.poolId || row.poolId === Number(form.poolId))" :key="location.path" class="flex justify-between gap-3 py-2">
             <span class="break-all">{{ location.path }}</span><span class="shrink-0" :class="location.error ? 'text-destructive' : 'text-muted-foreground'">{{ location.error || `可分配 ${gib(location.available)}` }}</span>

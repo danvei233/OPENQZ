@@ -1,3 +1,22 @@
+// Each row is one directory. A disk must fit a single directory, even when
+// several directories share a pool quota or a physical volume.
+export function systemPools(rows) {
+  const eligible = rows.filter((row) => {
+    if (!(row.poolId > 0 && row.available > 0) || row.error || row.provisionable === false)
+      return false
+    if (row.kind)
+      return row.kind === 'system'
+    return row.provisionable === true || !['备份', '快照', '数据盘'].includes(row.poolName)
+  })
+  eligible.sort((a, b) => b.available - a.available || (a.allocated || 0) - (b.allocated || 0))
+  const pools = new Map()
+  for (const row of eligible) {
+    if (!pools.has(row.poolId))
+      pools.set(row.poolId, row)
+  }
+  return [...pools.values()]
+}
+
 function positive(value) {
   const number = Number(value)
   return Number.isFinite(number) && number > 0 ? number : null

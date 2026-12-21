@@ -594,27 +594,38 @@ func (p *plugin) validateResourceChanges(ctx context.Context, config hyperv.Conf
 		return fmt.Errorf("检查存储池占用: %w", err)
 	}
 	var records []struct {
-		State    string  `json:"state"`
-		PoolID   host.ID `json:"poolId"`
-		Location string  `json:"location"`
+		State        string  `json:"state"`
+		PoolID       host.ID `json:"poolId"`
+		Location     string  `json:"location"`
+		DataPoolID   host.ID `json:"dataPoolId"`
+		DataLocation string  `json:"dataLocation"`
 	}
 	if err := json.Unmarshal(raw, &records); err != nil {
 		return fmt.Errorf("解析存储池占用: %w", err)
+	}
+	check := func(id host.ID, location, state string) error {
+		pool, exists := pools[id]
+		if !exists {
+			return fmt.Errorf("存储池 %d 仍被状态为 %s 的实例占用", id, state)
+		}
+		for _, path := range pool.Locations {
+			if strings.EqualFold(filepath.Clean(path), filepath.Clean(location)) {
+				return nil
+			}
+		}
+		return fmt.Errorf("存储目录 %q 仍被状态为 %s 的实例占用", location, state)
 	}
 	for _, record := range records {
 		if record.State == "deleted" {
 			continue
 		}
-		pool, exists := pools[record.PoolID]
-		if !exists {
-			return fmt.Errorf("存储池 %d 仍被状态为 %s 的实例占用", record.PoolID, record.State)
+		if err := check(record.PoolID, record.Location, record.State); err != nil {
+			return err
 		}
-		found := false
-		for _, path := range pool.Locations {
-			found = found || strings.EqualFold(filepath.Clean(path), filepath.Clean(record.Location))
-		}
-		if !found {
-			return fmt.Errorf("存储目录 %q 仍被状态为 %s 的实例占用", record.Location, record.State)
+		if record.DataPoolID != 0 {
+			if err := check(record.DataPoolID, record.DataLocation, record.State); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -63,23 +63,28 @@ type CreateParams struct {
 // A record is committed before native resources are allocated. It remains after
 // deletion, preventing ID reuse and allowing partial cleanup to resume.
 type instanceRecord struct {
-	HostID       host.ID   `gorm:"primaryKey;autoIncrement:false" json:"hostId"`
-	ID           host.ID   `gorm:"primaryKey;autoIncrement:false" json:"id"`
-	State        string    `json:"state"`
-	Name         string    `json:"name"`
-	PoolID       host.ID   `json:"poolId"`
-	Location     string    `json:"location"`
-	DataLocation string    `json:"dataLocation,omitempty"`
-	Volume       string    `json:"volume"`
-	Directory    string    `json:"directory"`
-	Bytes        uint64    `json:"bytes"`
-	CPU          uint64    `json:"cpu"`
-	MemoryBytes  uint64    `json:"memoryBytes"`
-	Binding      string    `json:"-"`
-	Request      string    `json:"-"`
-	Error        string    `json:"error,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	HostID       host.ID `gorm:"primaryKey;autoIncrement:false" json:"hostId"`
+	ID           host.ID `gorm:"primaryKey;autoIncrement:false" json:"id"`
+	State        string  `json:"state"`
+	Name         string  `json:"name"`
+	PoolID       host.ID `json:"poolId"`
+	Location     string  `json:"location"`
+	DataLocation string  `json:"dataLocation,omitempty"`
+	DataPoolID   host.ID `json:"dataPoolId,omitempty"`
+	DataVolume   string  `json:"dataVolume,omitempty"`
+	// Bytes remains the total commitment. DataBytes is the portion reserved
+	// separately on Hyper-V; old and co-located records have a zero split.
+	DataBytes   uint64    `json:"dataBytes,omitempty"`
+	Volume      string    `json:"volume"`
+	Directory   string    `json:"directory"`
+	Bytes       uint64    `json:"bytes"`
+	CPU         uint64    `json:"cpu"`
+	MemoryBytes uint64    `json:"memoryBytes"`
+	Binding     string    `json:"-"`
+	Request     string    `json:"-"`
+	Error       string    `json:"error,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 func (instanceRecord) TableName() string { return "hyperv_instance_records" }
@@ -141,10 +146,12 @@ func (s *Service) reserveDiskGrowth(ctx context.Context, b Binding, diskID host.
 	if err != nil {
 		return err
 	}
-	var total, growth uint64
+	var total, growth, target uint64
+	var role string
 	var volume string
 	for _, disk := range vm.Disks {
 		if disk.ID == diskID {
+			role, target = disk.Role, max(disk.Size, size)
 			volume, _, _ = strings.Cut(disk.Path, ":")
 			growth = subtract(size, disk.Size)
 			total += max(disk.Size, size)
@@ -177,19 +184,38 @@ func (s *Service) reserveDiskGrowth(ctx context.Context, b Binding, diskID host.
 		}
 		return domain.ErrStorageLocation
 	}
-	if total <= row.Bytes {
+	poolID, path, reserved := row.PoolID, row.Location, row.Bytes
+	if row.DataPoolID != 0 {
+		// A previous resize may still have an outstanding reservation on
+		// the other disk. Never consume or release that disk's headroom.
+		switch role {
+		case "data":
+			poolID, path, reserved = row.DataPoolID, row.DataLocation, row.DataBytes
+		case "system":
+			reserved = row.Bytes - row.DataBytes
+		default:
+			return domain.ErrStorageLocation
+		}
+		total = target
+	}
+	if total <= reserved {
 		return nil
 	}
+	delta := total - reserved
 	locations, err := s.storageLocations(ctx)
 	if err != nil {
 		return err
 	}
 	for _, location := range locations {
-		if location.PoolID == row.PoolID && strings.EqualFold(location.Path, row.Location) {
-			if location.Error != "" || location.Available < total-row.Bytes {
+		if location.PoolID == poolID && strings.EqualFold(filepath.Clean(location.Path), filepath.Clean(path)) {
+			if location.Error != "" || location.Available < delta {
 				return domain.ErrStorageGrowth
 			}
-			return db.Model(&row).Update("bytes", total).Error
+			updates := map[string]any{"bytes": row.Bytes + delta}
+			if row.DataPoolID != 0 && role == "data" {
+				updates["data_bytes"] = target
+			}
+			return db.Model(&row).Updates(updates).Error
 		}
 	}
 	return domain.ErrStorageLocation
@@ -256,16 +282,23 @@ func (s *Service) storageLocations(ctx context.Context) ([]StorageLocation, erro
 	var observed struct {
 		Locations []StorageLocation  `json:"locations"`
 		Used      map[host.ID]uint64 `json:"used"`
+		DataUsed  map[host.ID]uint64 `json:"dataUsed"`
 	}
 	if err := json.Unmarshal(raw, &observed); err != nil {
 		return nil, err
 	}
 	locationAllocated := map[string]uint64{}
 	volumeReserved, poolAllocated := map[string]uint64{}, map[host.ID]uint64{}
+	charge := func(pool host.ID, path, volume string, allocated, used uint64) {
+		volumeReserved[volume] += subtract(allocated, used)
+		poolAllocated[pool] += allocated
+		locationAllocated[strings.ToLower(filepath.Clean(path))] += allocated
+	}
 	for _, row := range active {
-		volumeReserved[row.Volume] += subtract(row.Bytes, observed.Used[row.ID])
-		poolAllocated[row.PoolID] += row.Bytes
-		locationAllocated[strings.ToLower(filepath.Clean(row.Location))] += row.Bytes
+		charge(row.PoolID, row.Location, row.Volume, row.Bytes-row.DataBytes, observed.Used[row.ID])
+		if row.DataPoolID != 0 {
+			charge(row.DataPoolID, row.DataLocation, row.DataVolume, row.DataBytes, observed.DataUsed[row.ID])
+		}
 	}
 	out := []StorageLocation{}
 	for _, pool := range s.Config.StoragePools {
@@ -278,6 +311,9 @@ func (s *Service) storageLocations(ctx context.Context) ([]StorageLocation, erro
 					break
 				}
 			}
+			location.Kind, location.Device, location.LimitBytes = pool.Kind, location.Volume, pool.LimitBytes
+			provisionable := pool.Kind == "" || pool.Kind == "system"
+			location.Provisionable = &provisionable
 			location.Allocated = locationAllocated[strings.ToLower(filepath.Clean(path))]
 			location.Reserved = volumeReserved[location.Volume]
 			location.Reserve = pool.ReserveBytes
@@ -294,10 +330,18 @@ func (s *Service) storageLocations(ctx context.Context) ([]StorageLocation, erro
 	return out, nil
 }
 
-func (s *Service) chooseStorage(locations []StorageLocation, p CreateParams) (StorageLocation, string, error) {
-	sort.SliceStable(locations, func(i, j int) bool { return locations[i].Available > locations[j].Available })
+func (s *Service) chooseStorage(locations []StorageLocation, p CreateParams) (StorageLocation, StorageLocation, error) {
+	sort.SliceStable(locations, func(i, j int) bool {
+		a, b := locations[i], locations[j]
+		// A shared volume or a pool-wide quota often caps several sources
+		// at exactly the same availability. Spread commitments in that case.
+		if a.Available == b.Available {
+			return a.Allocated < b.Allocated
+		}
+		return a.Available > b.Available
+	})
 	separateData := false
-	if s.Config.VSOCK != nil && p.DataBytes > 0 {
+	if p.DataBytes > 0 {
 		for _, pool := range s.Config.StoragePools {
 			if pool.Kind == "data" {
 				separateData = true
@@ -318,7 +362,7 @@ func (s *Service) chooseStorage(locations []StorageLocation, p CreateParams) (St
 			continue
 		}
 		if !separateData {
-			return system, "", nil
+			return system, StorageLocation{}, nil
 		}
 		foundSystem = true
 		for _, data := range locations {
@@ -333,13 +377,13 @@ func (s *Service) chooseStorage(locations []StorageLocation, p CreateParams) (St
 					continue
 				}
 			}
-			return system, data.Path, nil
+			return system, data, nil
 		}
 	}
 	if foundSystem {
-		return StorageLocation{}, "", domain.StorageShortage(0, p.DataBytes)
+		return StorageLocation{}, StorageLocation{}, fmt.Errorf("数据盘池没有可容纳 %d MiB 数据盘的可用目录，请检查池限额及共享卷剩余空间", (p.DataBytes+(1<<20)-1)>>20)
 	}
-	return StorageLocation{}, "", domain.StorageShortage(uint64(p.StoragePoolID), required)
+	return StorageLocation{}, StorageLocation{}, domain.StorageShortage(uint64(p.StoragePoolID), required)
 }
 
 func (s *Service) checkCreateCapacity(ctx context.Context, p CreateParams) error {
@@ -602,7 +646,7 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 		if storageErr != nil {
 			return nil, storageErr
 		}
-		chosen, dataLocation, placementErr := s.chooseStorage(locations, p)
+		chosen, data, placementErr := s.chooseStorage(locations, p)
 		if placementErr != nil {
 			return nil, placementErr
 		}
@@ -619,9 +663,12 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 			b.NICs = append(b.NICs, NICBinding{ID: requests[i].AttachmentID, MAC: strings.ToUpper(fmt.Sprintf("%X", mac[:6])), Switch: network.Switch, Role: network.Role, NATPool: network.NATPool})
 		}
 		record = instanceRecord{HostID: s.Config.HostID, ID: r.InstanceID, Name: p.Name, State: "provisioning",
-			PoolID: chosen.PoolID, Location: chosen.Path, Volume: chosen.Volume, DataLocation: dataLocation,
+			PoolID: chosen.PoolID, Location: chosen.Path, Volume: chosen.Volume, DataLocation: data.Path,
 			Directory: filepath.Join(chosen.Path, fmt.Sprintf("openqz-%d-%d", s.Config.HostID, r.InstanceID)),
 			Bytes:     p.SystemBytes + p.DataBytes, CPU: p.CPU, MemoryBytes: p.MemoryBytes, Binding: string(marshal(b)), Request: string(marshal(p))}
+		if data.Path != "" && s.Config.VSOCK == nil {
+			record.DataPoolID, record.DataVolume, record.DataBytes = data.PoolID, data.Volume, p.DataBytes
+		}
 		err = db.Transaction(func(tx *gorm.DB) error {
 			for _, disk := range b.Disks {
 				if err := s.Ledger.pin(tx, "volume", 0, disk.ID, fmt.Sprintf("provisioned/%d/%s", b.ID, disk.Role)); err != nil {
@@ -680,7 +727,8 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 		}
 		// Only discard an unfinished native allocation after ownership checks.
 		// Keep the ledger entry and all device reservations for this same VM.
-		cleanup := map[string]any{"hostId": s.Config.HostID, "instanceId": record.ID, "directory": record.Directory, "location": record.Location, "force": true, "deleteStorage": true, "keepReservation": true}
+		cleanup := record.storageParams()
+		cleanup["force"], cleanup["deleteStorage"], cleanup["keepReservation"] = true, true, true
 		for _, action := range []string{"instance.delete.check", "instance.delete"} {
 			if _, err := s.Platform.Execute(ctx, action, cleanup); err != nil {
 				return nil, err
@@ -690,11 +738,8 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 			return nil, err
 		}
 	}
-	payload := map[string]any{"hostId": s.Config.HostID, "instanceId": r.InstanceID, "directory": record.Directory,
-		"location": record.Location, "binding": binding, "config": p, "image": image, "iso": iso}
-	if record.DataLocation != "" {
-		payload["dataLocation"] = record.DataLocation
-	}
+	payload := record.storageParams()
+	payload["binding"], payload["config"], payload["image"], payload["iso"] = binding, p, image, iso
 	result, nativeErr := s.Platform.Execute(ctx, "instance.create", payload)
 	if nativeErr != nil {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -786,10 +831,18 @@ func (s *Service) deleteInstance(ctx context.Context, r Request) (any, error) {
 	return record, nil
 }
 
+func (r instanceRecord) storageParams() map[string]any {
+	params := map[string]any{"hostId": r.HostID, "instanceId": r.ID, "directory": r.Directory, "location": r.Location}
+	if r.DataLocation != "" {
+		params["dataLocation"] = r.DataLocation
+	}
+	return params
+}
+
 func (s *Service) deleteResources(ctx context.Context, record instanceRecord, binding Binding, p DeleteParams) error {
 	// Preflight ownership and power state before releasing network resources.
-	payload := map[string]any{"hostId": s.Config.HostID, "instanceId": record.ID, "directory": record.Directory,
-		"location": record.Location, "vmId": binding.VMID, "force": p.Force, "deleteStorage": p.DeleteStorage}
+	payload := record.storageParams()
+	payload["vmId"], payload["force"], payload["deleteStorage"] = binding.VMID, p.Force, p.DeleteStorage
 	if _, err := s.Platform.Execute(ctx, "instance.delete.check", payload); err != nil {
 		return err
 	}

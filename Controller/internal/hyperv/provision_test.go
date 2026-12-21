@@ -285,8 +285,8 @@ func TestPVEPlacementDoesNotSpendFreeSpaceTwice(t *testing.T) {
 	}
 	rows = append(rows, StorageLocation{Kind: "data", PoolID: 2, Device: "other", Path: "data2", Free: 40 << 30, Available: 40 << 30})
 	system, data, err := s.chooseStorage(rows, spec)
-	if err != nil || system.Path != "os" || data != "data2" {
-		t.Fatalf("alternate device: %+v %q %v", system, data, err)
+	if err != nil || system.Path != "os" || data.Path != "data2" {
+		t.Fatalf("alternate device: %+v %q %v", system, data.Path, err)
 	}
 }
 func TestProvisioningPersistsDistinctNATAndVPCNetworks(t *testing.T) {

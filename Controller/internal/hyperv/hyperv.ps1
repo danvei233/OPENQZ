@@ -61,10 +61,12 @@ try {
      $item=$item.Parent
    }
  }
- function ResourceRoot($p,$create) {
-   $location=[IO.Path]::GetFullPath([string]$p.location)
+ function ResourceRoot($p,$create,$data=$false) {
+   $path=if($data){$p.dataLocation}else{$p.location}
+   if($data -and -not $path){return $null}
+   $location=[IO.Path]::GetFullPath([string]$path)
    $expected=Join-Path $location ("openqz-"+$p.hostId+"-"+$p.instanceId)
-   if(-not [string]::Equals($expected,[IO.Path]::GetFullPath([string]$p.directory),[StringComparison]::OrdinalIgnoreCase)){throw 'Owned storage directory does not match resource record'}
+   if(-not $data -and -not [string]::Equals($expected,[IO.Path]::GetFullPath([string]$p.directory),[StringComparison]::OrdinalIgnoreCase)){throw 'Owned storage directory does not match resource record'}
    NoLinks $location
    $marker=Join-Path $expected '.openqz-owner.json'
    $created=$false
@@ -72,12 +74,13 @@ try {
      if(-not $create){return $null}
      New-Item -ItemType Directory -Path $expected -ErrorAction Stop|Out-Null
      $created=$true
-     $identity=[pscustomobject]@{hostId=$p.hostId;instanceId=$p.instanceId;vmId=''}
+     $identity=[pscustomobject]@{hostId=$p.hostId;instanceId=$p.instanceId;vmId='';dataRoot=$data}
      [IO.File]::WriteAllText($marker,($identity|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
    }
    NoLinks $expected
+   NoLinks $marker
    $owner=Get-Content -LiteralPath $marker -Raw|ConvertFrom-Json
-   if($owner.hostId -ne $p.hostId -or $owner.instanceId -ne $p.instanceId){throw 'Storage ownership marker differs from resource record'}
+   if($owner.hostId -ne $p.hostId -or $owner.instanceId -ne $p.instanceId -or [bool]$owner.dataRoot -ne $data){throw 'Storage ownership marker differs from resource record'}
    [pscustomobject]@{directory=$expected;marker=$marker;owner=$owner;created=$created}
  }
  function OwnedVM($root,$requested) {
@@ -95,11 +98,30 @@ try {
    if(-not(Inside $root.directory $found[0].ConfigurationLocation)){throw 'VM configuration is outside its recorded resource directory'}
    $found[0]
  }
- function CheckOwnedStorage($root,$machine) {
-   $children=@(Get-ChildItem -LiteralPath $root.directory -Recurse -Force)
+ function StorageChildren($directory) {
+   NoLinks $directory
+   $children=@(Get-ChildItem -LiteralPath $directory -Recurse -Force)
    if(@($children|Where-Object{($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0}).Count){throw 'Reparse point inside recorded resource directory'}
+   $children
+ }
+ function CheckOwnedStorage($root,$dataRoot,$machine) {
+   foreach($item in @($root,$dataRoot)){
+     if($item){StorageChildren $item.directory | Out-Null}
+   }
    if($machine){
-     foreach($disk in @($machine|Get-VMHardDiskDrive)){if(-not(Inside $root.directory $disk.Path)){throw "Attached disk is outside the owned resource directory: $($disk.Path)"}}
+     foreach($disk in @($machine|Get-VMHardDiskDrive)){
+       if(Inside $root.directory $disk.Path){continue}
+       if($dataRoot -and (Inside $dataRoot.directory $disk.Path)){continue}
+       throw "Attached disk is outside the owned resource directory: $($disk.Path)"
+     }
+   }
+ }
+ function RemoveOwnedStorage($root,$dataRoot) {
+   # Keep the VM marker until the data directory is gone so cleanup can resume.
+   foreach($item in @($dataRoot,$root)){
+     if(-not $item){continue}
+     Remove-Item -LiteralPath $item.directory -Recurse -Force
+     if(Test-Path -LiteralPath $item.directory){throw 'Owned storage remains after deletion'}
    }
  }
  function UndoNewVM($p,$id) {
@@ -108,10 +130,11 @@ try {
    $machine=OwnedVM $root $id
    if(-not $machine){throw 'Cannot verify new VM for cleanup'}
    NeedOff $machine
-   CheckOwnedStorage $root $machine
+   $dataRoot=ResourceRoot $p $false $true
+   CheckOwnedStorage $root $dataRoot $machine
    $machine|Remove-VM -Force|Out-Null
    if(Get-VM -Id $id -ErrorAction SilentlyContinue){throw 'New VM is still registered'}
-   Remove-Item -LiteralPath $root.directory -Recurse -Force
+   RemoveOwnedStorage $root $dataRoot
  }
  if($req.op -notin @('host','list','states','network.switches','network.host','storage.inventory','storage.discover','storage.inspect','host.process.list','host.process.stop','host.task.data','host.shell','instance.create','instance.delete','instance.delete.check')) { $vm=Get-VM -Id ([guid]$p.vmId);if ($vm.Id -ne [guid]$p.vmId){throw 'VM identity mismatch'} }
  $result=switch($req.op){
@@ -226,22 +249,27 @@ try {
        [pscustomobject]@{path=$path;volume=[string]$volume[0].UniqueId;size=[uint64]$volume[0].Size;free=[uint64]$volume[0].SizeRemaining;used=$physical;error=''}
      } catch {[pscustomobject]@{path=$path;volume='';size=0;free=0;error=$_.Exception.Message}}
    })
+   function DiskUsage($directory) {
+     if(-not(Test-Path -LiteralPath $directory)){return [uint64]0}
+     $bytes=(StorageChildren $directory|Where-Object{-not $_.PSIsContainer -and $_.Extension -in @('.vhd','.vhdx','.avhd','.avhdx')}|Measure-Object Length -Sum).Sum
+     [uint64]$bytes
+   }
    $used=@{}
+   $dataUsed=@{}
    foreach($record in $p.records){
-     if(Test-Path -LiteralPath $record.directory){
-       NoLinks $record.directory
-       $children=@(Get-ChildItem -LiteralPath $record.directory -Recurse -Force)
-       if(@($children|Where-Object{($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0}).Count){throw 'Reparse point inside a recorded resource directory'}
-       $bytes=($children|Where-Object{-not $_.PSIsContainer -and $_.Extension -in @('.vhd','.vhdx','.avhd','.avhdx')}|Measure-Object Length -Sum).Sum
-       $used[[string]$record.id]=[uint64]$bytes
+     $used[[string]$record.id]=DiskUsage $record.directory
+     if($record.dataLocation){
+       $dataUsed[[string]$record.id]=DiskUsage (Join-Path $record.dataLocation ([IO.Path]::GetFileName($record.directory)))
      }
    }
-   [pscustomobject]@{locations=$locations;used=$used}
+   [pscustomobject]@{locations=$locations;used=$used;dataUsed=$dataUsed}
   }
   'instance.create' {
    $c=$p.config
    $root=ResourceRoot $p $false
+   $dataRoot=ResourceRoot $p $false $true
    $machine=OwnedVM $root ''
+   if($machine -and $p.dataLocation -and -not $dataRoot){throw 'Recorded data disk directory is missing'}
    if($root.owner.completed -and $machine.State -eq 'Running' -and $c.start){
      if($machine.ProcessorCount -ne $c.cpu -or $machine.MemoryStartup -ne $c.memoryBytes){throw 'Completed creation resource readback differs'}
      VMInfo $machine
@@ -269,6 +297,7 @@ try {
      catch [IO.IOException] {throw "Installation image is locked or unreadable: $($_.Exception.Message)"}
    }
    if(-not $root){$root=ResourceRoot $p $true; $machine=OwnedVM $root ''}
+   if(-not $dataRoot){$dataRoot=ResourceRoot $p $true $true}
    if(-not $machine){
      $machine=New-VM -Name ("OpenQZ-"+$p.hostId+"-"+$p.instanceId) -Path $root.directory -Generation $c.generation -MemoryStartupBytes ([uint64]$c.memoryBytes) -NoVHD
      $newVM=$true
@@ -283,7 +312,8 @@ try {
    $machine|Set-VMMemory -DynamicMemoryEnabled $false -StartupBytes ([uint64]$c.memoryBytes)|Out-Null
    foreach($binding in $p.binding.disks){
      $size=if($binding.role -eq 'system'){[uint64]$c.systemBytes}else{[uint64]$c.dataBytes}
-     $diskPath=Join-Path $root.directory ($binding.role+'.vhdx')
+     $diskRoot=if($binding.role -eq 'data' -and $dataRoot){$dataRoot}else{$root}
+     $diskPath=Join-Path $diskRoot.directory ($binding.role+'.vhdx')
      if(-not(Test-Path -LiteralPath $diskPath)){
        if($binding.role -eq 'system' -and $p.image){
          $copy=$diskPath+'.copying.vhdx'
@@ -362,7 +392,10 @@ try {
    $root=ResourceRoot $p $false
    $machine=OwnedVM $root $p.vmId
    if($machine -and $machine.State -ne 'Off' -and -not $p.force){throw "VM must be off before deletion; state: $($machine.State)"}
-   if($root -and $p.deleteStorage){CheckOwnedStorage $root $machine}
+   if($p.deleteStorage){
+     $dataRoot=ResourceRoot $p $false $true
+     CheckOwnedStorage $root $dataRoot $machine
+   }
    if($req.op -eq 'instance.delete'){
      if($machine){
        if($machine.State -ne 'Off'){$machine|Stop-VM -TurnOff -Confirm:$false|Out-Null}
@@ -372,10 +405,7 @@ try {
      $group="OpenQZ/"+$p.hostId+"/"+$p.instanceId
      $rules=@(Get-NetFirewallRule -ErrorAction Stop|Where-Object{$_.Group -ceq $group})
      $rules|Remove-NetFirewallRule -ErrorAction Stop
-     if($root -and $p.deleteStorage){
-       Remove-Item -LiteralPath $root.directory -Recurse -Force
-       if(Test-Path -LiteralPath $root.directory){throw 'Owned storage remains after deletion'}
-     }
+     if($p.deleteStorage){RemoveOwnedStorage $root $dataRoot}
    }
    [pscustomobject]@{removed=($req.op -eq 'instance.delete');storageDeleted=[bool]$p.deleteStorage}
   }

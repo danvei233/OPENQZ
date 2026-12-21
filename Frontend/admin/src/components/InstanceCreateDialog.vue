@@ -10,7 +10,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 
 import { businessId } from '../lib/businessId.mjs'
-import { capacityShare, nodeCapacity } from '../lib/provisioningCapacity.mjs'
+import { capacityShare, nodeCapacity, systemPools } from '../lib/provisioningCapacity.mjs'
 import InstanceConfigurationFields from '../pages/InstanceConfigurationFields.vue'
 import Feedback from './Feedback.vue'
 import ProvisioningNumber from './ProvisioningNumber.vue'
@@ -243,7 +243,7 @@ watch([controllerId, reloadHost], async ([id], _, onCleanup) => {
     if (!current)
       return
     managedMedia.value = catalog || []
-    managedPools.value = [...new Map(storage.filter(row => row.provisionable !== false && !row.error && row.available > 0 && !['备份', '快照', '数据盘'].includes(row.poolName)).map(row => [row.poolId, row])).values()]
+    managedPools.value = systemPools(storage)
     poolId.value = String(managedPools.value[0]?.poolId || '')
     managedNetworks.value = networks
     if (!managedPools.value.length)

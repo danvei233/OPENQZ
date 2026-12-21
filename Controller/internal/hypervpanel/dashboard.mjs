@@ -745,6 +745,7 @@ function portSettings(form, value, api) {
 function storageSettings(form, value, api) {
   const provision = value.platform === 'pve' ? pveProvisionSettings(form, value) : null;
   const panel = card(form, '存储池目录与限额');
+  panel.append(node('p', '新建磁盘优先放到可分配空间最大的目录，空间相同时优先选已分配容量较少的目录。未配置数据盘池时，数据盘跟随系统盘；已配置但空间不足时，开通会失败。'));
   const rows = node('div');
   rows.style.cssText = 'display:grid;gap:16px';
   panel.append(rows);
@@ -899,7 +900,7 @@ async function renderProvisioning(root, api) {
     const system = field(form, '系统盘（GiB）', 40, 'number'); system.min = '1'; system.required = true;
     const data = field(form, '数据盘（GiB）', 0, 'number');
     const template = choice(form, value.platform==='pve'?'系统模板（QCOW2）':'系统模板（VHD / VHDX）', [['', '创建空白系统盘'], ...(catalog.items || []).filter(item => item.kind === 'image' && item.id).map(item => [item.id, `${item.displayName || item.name} · ${bytes(item.size)}`])]);
-    const pool = choice(form, '存储池', (value.storagePools || []).filter(pool => !pool.kind || pool.kind === 'system').map(pool => [pool.id, pool.name])); pool.required = true;
+    const pool = choice(form, '系统盘存储池', (value.storagePools || []).filter(pool => !pool.kind || pool.kind === 'system').map(pool => [pool.id, pool.name])); pool.required = true;
     const network = choice(form, '网络', [['0', '暂不添加网卡'], ...(value.networks || []).map(item => [item.id, item.name])]);
     const generation = choice(form, value.platform==='pve'?'固件':'Hyper-V 代数', value.platform==='pve' ? [['1','SeaBIOS'],['2','UEFI']] : [['2', '第二代'], ['1', '第一代']]);
     const os = choice(form, '来宾系统', [['linux', 'Linux'], ['windows', 'Windows']]);

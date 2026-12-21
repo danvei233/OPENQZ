@@ -86,6 +86,71 @@ function Get-VHD { [pscustomobject]@{Size=32MB;Attached=$sourceAttached} }
 function Add-VMHardDiskDrive {}
 `
 
+func TestNativeSplitStorage(t *testing.T) {
+	const stubs = mockCreate + `
+function Set-VMProcessor($Count){$created|Add-Member ProcessorCount $Count}
+function New-VHD($Path){[IO.File]::WriteAllText($Path,'disk')}
+function Get-VMFirmware {}
+function Get-NetFirewallRule {}
+function Remove-NetFirewallRule {}
+function Get-Volume {[pscustomobject]@{UniqueId='vol';Size=1TB;SizeRemaining=500GB}}
+$script:mockDrives=@()
+function Add-VMHardDiskDrive($Path,$ControllerLocation){$script:mockDrives+=[pscustomobject]@{Path=$Path;ControllerType='SCSI';ControllerNumber=0;ControllerLocation=$ControllerLocation}}
+function Get-VMHardDiskDrive {$script:mockDrives}
+`
+	osRoot, dataRoot := t.TempDir(), t.TempDir()
+	dir := filepath.Join(osRoot, "openqz-3-201")
+	other := filepath.Join(dataRoot, "openqz-3-201")
+	params := map[string]any{
+		"hostId": 3, "instanceId": 201, "location": osRoot, "directory": dir, "dataLocation": dataRoot,
+		"binding":       Binding{Disks: []DiskBinding{{Role: "system", Slot: Slot{Controller: "SCSI"}}, {Role: "data", Slot: Slot{Controller: "SCSI", Location: 1}}}},
+		"config":        CreateParams{Name: "new-vm", Generation: 1, CPU: 1, MemoryBytes: 1 << 30, SystemBytes: 32 << 20, DataBytes: 32 << 20},
+		"deleteStorage": true,
+	}
+	out, err := runProvider(t, stubs, "instance.create", params)
+	if err != nil {
+		t.Fatalf("create: %v %s", err, out)
+	}
+	var vm Observed
+	if err = json.Unmarshal(out, &vm); err != nil || len(vm.Disks) != 2 {
+		t.Fatalf("wrong volumes: %s %v", out, err)
+	}
+	for i, want := range []string{filepath.Join(dir, "system.vhdx"), filepath.Join(other, "data.vhdx")} {
+		actual, e1 := os.Stat(vm.Disks[i].Path)
+		expected, e2 := os.Stat(want)
+		if e1 != nil || e2 != nil || !os.SameFile(actual, expected) {
+			t.Fatalf("disk %d: got %q, want %q: %v %v", i, vm.Disks[i].Path, want, e1, e2)
+		}
+	}
+	out, err = runProvider(t, stubs, "storage.inspect", map[string]any{"paths": []string{osRoot, dataRoot}, "records": []map[string]any{{"id": 201, "directory": dir, "dataLocation": dataRoot}}})
+	var storage struct{ Used, DataUsed map[string]int }
+	if err != nil || json.Unmarshal(out, &storage) != nil || storage.Used["201"] != 4 || storage.DataUsed["201"] != 4 {
+		t.Fatalf("usage: %s %v", out, err)
+	}
+	marker := filepath.Join(other, ".openqz-owner.json")
+	saved, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(marker, []byte(`{"hostId":3,"instanceId":202}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = runProvider(t, stubs, "instance.delete.check", params); err == nil || !bytes.Contains(out, []byte("ownership")) {
+		t.Fatalf("wrong marker: %s %v", out, err)
+	}
+	if err = os.WriteFile(marker, saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = runProvider(t, stubs, "instance.delete", params); err != nil {
+		t.Fatalf("delete: %s %v", out, err)
+	}
+	for _, path := range []string{dir, other} {
+		if _, err = os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("directory not cleaned: %s %v", path, err)
+		}
+	}
+}
+
 func TestNativeCreateFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name, setup, reason string
