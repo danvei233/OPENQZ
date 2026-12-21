@@ -77,5 +77,16 @@ jobs:
                 commit -m "Publish documentation from $GITHUB_SHA"
             git push origin HEAD:gh-pages
           fi
-          # A push made with GITHUB_TOKEN does not itself start a Pages build.
+          # A branch push can already have started Pages. Request a build only
+          # when the current revision is still missing or the last build failed.
+          revision=$(git rev-parse HEAD)
+          for delay in 2 4 8; do
+            sleep "$delay"
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/pages/builds/latest" \
+              --jq 'select(.status != "errored") | .commit' || true)
+            if [ "$latest" = "$revision" ]; then
+              echo "Pages already received $revision"
+              exit 0
+            fi
+          done
           gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
