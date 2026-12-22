@@ -10,6 +10,12 @@ import (
 
 var ErrPasswordMismatch = domain.ErrPasswordMismatch
 
+// ConfirmAdminPassword verifies step-up authentication without issuing a session.
+func (s *Service) ConfirmAdminPassword(ctx context.Context, username, password string) bool {
+	admin, err := s.repo.Admin(ctx, username)
+	return err == nil && !admin.Disabled && adminPasswordMatches(password, admin.PasswordHash)
+}
+
 func (s *Service) ChangeAdminPassword(ctx context.Context, username, oldPassword, newPassword string) error {
 	admin, err := s.repo.Admin(ctx, username)
 	if err != nil {

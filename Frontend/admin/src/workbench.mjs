@@ -9,6 +9,7 @@ export const sectionLabels = Object.freeze({
   'tasks': '任务中心',
   'expiry': '到期策略',
   'site-settings': '站点设置',
+  'system-update': '系统更新',
   'admins': '管理员管理',
   'audit-logs': '操作日志',
   'roles': '权限组管理',

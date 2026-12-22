@@ -1,10 +1,12 @@
 <script setup>
+import { useMediaQuery } from '@vueuse/core'
 import { ChevronDown, CircleUserRound, Cpu, KeyRound, LogOut, Maximize, RefreshCw, Settings2 } from 'lucide-vue-next'
 
 import ThemeButton from '@/components/ThemeButton.vue'
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from '@/components/ui/breadcrumb'
 import Button from '@/components/ui/Button.vue'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { SheetClose } from '@/components/ui/sheet'
 import {
   Sidebar,
   SidebarContent,
@@ -22,9 +24,10 @@ import {
 } from '@/components/ui/sidebar'
 import WorkTabs from '@/components/WorkTabs.vue'
 
-defineProps({ navigation: Array, currentTab: Object, tabs: Array, activeKey: String, username: String, requestError: String, workspaceNotice: String, site: Object })
+defineProps({ navigation: Array, currentTab: Object, tabs: Array, activeKey: String, username: String, requestError: String, workspaceNotice: String, site: Object, updateStatus: Object })
 const emit = defineEmits(['openSection', 'activate', 'closeTab', 'reorderTab', 'refreshTab', 'closeOtherTabs', 'closeAllTabs', 'manageInstance', 'signOut', 'changePassword', 'clearError', 'clearWorkspaceNotice'])
 const mode = defineModel('colorMode', { type: String, required: true })
+const mobileSidebar = useMediaQuery('(max-width: 768px)')
 
 async function toggleFullscreen() {
   try {
@@ -43,8 +46,22 @@ async function toggleFullscreen() {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" :tooltip="site?.title || 'OpenQZ'" @click="emit('openSection', 'overview')">
-              <span class="openqz-brand-icon"><img v-if="site?.logo" :src="site.logo" alt="" class="h-full w-full object-contain"><Cpu v-else /></span><span class="openqz-brand-name">{{ site?.title || 'OpenQZ' }}</span>
+              <span class="openqz-brand-icon"><img v-if="site?.logo" :src="site.logo" alt="" class="h-full w-full object-contain"><Cpu v-else /></span>
+              <span class="openqz-brand-name leading-5" :class="{ 'pb-5': updateStatus }">{{ site?.title || 'OpenQZ' }}</span>
             </SidebarMenuButton>
+            <component
+              :is="mobileSidebar ? SheetClose : 'button'"
+              v-if="updateStatus"
+              type="button"
+              class="absolute bottom-0.5 left-[47px] right-1 flex h-5 items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground hover:underline group-data-[collapsible=icon]:hidden"
+              :title="`系统更新 · 当前版本 ${updateStatus.current}`"
+              @click="emit('openSection', 'system-update')"
+            >
+              <span class="truncate text-xs">{{ updateStatus.current }}</span>
+              <span v-if="updateStatus.available" class="flex shrink-0 items-center gap-1 text-xs text-destructive">
+                <span aria-hidden="true" class="size-1.5 rounded-full bg-red-500" />发现新版本
+              </span>
+            </component>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
@@ -54,8 +71,9 @@ async function toggleFullscreen() {
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem v-for="item in navigation.filter((entry) => entry.group === group)" :key="item.key">
-                <SidebarMenuButton :tooltip="item.label" :is-active="currentTab?.section === item.key || (item.key === 'instances' && currentTab?.section === 'instance')" @click="emit('openSection', item.key)">
+                <SidebarMenuButton :as="mobileSidebar ? SheetClose : 'button'" :tooltip="item.label" :is-active="currentTab?.section === item.key || (item.key === 'instances' && currentTab?.section === 'instance')" @click="emit('openSection', item.key)">
                   <component :is="item.icon" /><span>{{ item.label }}</span>
+                  <span v-if="item.key === 'system-update' && updateStatus?.available" class="absolute right-1 top-1 size-1.5 rounded-full bg-red-500" aria-label="发现新版本" />
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>

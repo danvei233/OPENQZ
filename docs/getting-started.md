@@ -12,7 +12,8 @@
 
 | 要做的事 | 附件 | 操作 |
 |---|---|---|
-| 启动主控、管理台和 MMUI | `OpenQZ-Master-linux-amd64.tar.gz` | 下方首次安装 |
+| 启动 Linux 主控、管理台和 MMUI | `OpenQZ-Master-linux-amd64.tar.gz` 或 `OpenQZ-Master-linux-arm64.tar.gz` | 下方首次安装 |
+| 启动 Windows 主控、管理台和 MMUI | `OpenQZ-Master-windows-amd64.zip` 或 `OpenQZ-Master-windows-arm64.zip` | 解压后运行 `start.cmd` |
 | 添加 Proxmox VE 节点 | `OpenQZ-Controller-PVE-linux-amd64.tar.gz` | [安装配对](controller-install.md) |
 | 添加 Windows Hyper-V 节点 | `OpenQZ-Controller-HyperV-windows-amd64.msi` | [安装配对](controller-install.md) |
 | 导入原轻舟业务，继续用原被控 | `OpenQZ-Legacy-linux-amd64.tar.gz` | [旧库导入](legacy-import.md)，安装主控后立即做，先于添加宿主机 |
@@ -20,6 +21,8 @@
 | 选择现有 VM 逐台交给新控制器 | `OpenQZ-Adoption.zip` | [人工或 AI 预检与切换](adoption.md) |
 
 ## 2. 启动主控
+
+国内也可从 [CNB Releases](https://cnb.cool/XiaoheiCloud/openqz/-/releases) 下载同一套附件。**首次安装选 `.tar.gz` 或 `.zip`，单独的 `.gz` 是在线更新包。** 主控已经内嵌前端，后续升级见 [主控更新与回滚](system-update.md)。
 
 ### 临时体验
 

@@ -15,6 +15,7 @@ export const sections = [
   ['日常操作', [
     ['客户面板与命令行', 'console'],
     ['远程连接与排查', 'remote-access'],
+    ['主控更新与回滚', 'system-update'],
     ['维护、升级与到期策略', 'operations']
   ]],
   ['迁移与财务', [

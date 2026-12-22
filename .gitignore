@@ -4,6 +4,8 @@
 openqz.json
 openqz.json.pending
 openqz.env
+.openqz-update/
+openqz-seed.b64
 remote-acme.json
 !/.gitattributes
 !/LICENSE
@@ -32,6 +34,7 @@ __pycache__/
 *.db*
 *.sqlite*
 *.key
+!/Backend/internal/updater/public.key
 *.pem
 *.pfx
 *.p12

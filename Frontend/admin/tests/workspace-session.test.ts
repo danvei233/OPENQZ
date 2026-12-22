@@ -7,6 +7,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import App from '../src/App.vue'
 import NodeMonitorPage from '../src/pages/NodeMonitorPage.vue'
 import PermissionCatalogPage from '../src/pages/PermissionCatalogPage.vue'
+import SystemUpdatePage from '../src/pages/SystemUpdatePage.vue'
 
 const key = 'openqz.admin.workspaces.v1'
 const tabs = [
@@ -23,6 +24,14 @@ async function openWorkbench(path: string, saved: object, effectivePermissions =
       return Response.json({ username: 'operator', effectivePermissions })
     if (url === '/api/v1/site')
       return Response.json({ title: 'OpenQZ' })
+    if (url === '/api/v1/admin/system-update') {
+      return Response.json({
+        current: 'v1.0.0',
+        settings: { source: 'auto', channel: 'release', auto_check: true },
+        latest: { tag: 'v1.0.1' },
+        available: true,
+      })
+    }
     if (url === '/api/v1/admin/permissions' && new Headers(options?.headers).get('Authorization') === 'Bearer test-session')
       return Response.json([{ key: 'roles.read', label: '查看权限组' }])
     if (url === '/api/v1/admin/nodes/31/network-monitor')
@@ -37,6 +46,7 @@ async function openWorkbench(path: string, saved: object, effectivePermissions =
       { path: '/', redirect: '/overview' },
       ...['overview', 'nodes', 'admins'].map(section => ({ path: `/${section}`, name: section, component: Page, meta: { section } })),
       { path: '/permissions', name: 'permissions', component: PermissionCatalogPage, meta: { section: 'permissions' } },
+      { path: '/system-update', name: 'system-update', component: SystemUpdatePage, meta: { section: 'system-update' } },
       { path: '/instance/:id', name: 'instance', component: Page, meta: { section: 'instance' } },
       { path: '/nodes/:id/network-monitor', name: 'node-network-monitor', component: NodeMonitorPage, meta: { section: 'node-network-monitor' } },
     ],
@@ -51,6 +61,27 @@ afterEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   vi.unstubAllGlobals()
+})
+
+it('shares one cached version status between the sidebar and read-only update workspace', async () => {
+  const { router, view, fetcher } = await openWorkbench('/overview', {}, ['settings.read'])
+  const update = view.get('button[title*="v1.0.0"]')
+  expect(update.text()).toContain('发现新版本')
+  await update.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.path).toBe('/system-update')
+  expect(view.text()).toContain('v1.0.1')
+  expect(view.text()).not.toMatch(/更新设置|一键更新|检查更新|绑定身份验证器/)
+  expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/system-update'))).toHaveLength(1)
+  view.unmount()
+})
+
+it('blocks update API reads and direct access without settings.read', async () => {
+  const { router, view, fetcher } = await openWorkbench('/system-update', {}, ['settings.write'])
+  expect(router.currentRoute.value.path).toBe('/overview')
+  expect(view.text()).not.toContain('系统更新')
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/system-update'))).toBe(false)
+  view.unmount()
 })
 
 it('restores the active allowed workspace from the home entry and excludes unauthorized tabs', async () => {

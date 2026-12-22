@@ -2,7 +2,7 @@ const root = '/api/v1/admin'
 const instance = id => `/instances/${encodeURIComponent(id)}`
 
 export function createAdminApi({ getToken, onExpired, fetcher = fetch }) {
-  async function request(path, { body, authenticated = true, method, cache } = {}) {
+  async function request(path, { body, authenticated = true, method, cache, signal } = {}) {
     const headers = { 'Accept': 'application/json', 'Accept-Language': 'zh-CN' }
     const token = authenticated && getToken?.()
     if (token)
@@ -17,6 +17,7 @@ export function createAdminApi({ getToken, onExpired, fetcher = fetch }) {
         headers,
         body: body === undefined ? undefined : multipart ? body : JSON.stringify(body),
         ...(cache ? { cache } : {}),
+        ...(signal ? { signal } : {}),
       })
     }
     catch {
@@ -100,6 +101,12 @@ export function createAdminApi({ getToken, onExpired, fetcher = fetch }) {
     expirySettings: () => request('/settings/expiry'),
     saveExpirySettings: body => request('/settings/expiry', { method: 'PUT', body }),
     siteSettings: () => request('/settings/site'),
+    systemUpdate: () => request('/system-update', { cache: 'no-store', signal: AbortSignal.timeout(10000) }),
+    checkSystemUpdate: () => post('/system-update/check', {}),
+    enrollSystemUpdate: body => post('/system-update/enroll', body),
+    saveSystemUpdate: body => post('/system-update/settings', body),
+    installSystemUpdate: body => post('/system-update/install', body),
+    rollbackSystemUpdate: body => post('/system-update/rollback', body),
     lightboatSettings: () => request('/settings/lightboat', { cache: 'no-store' }),
     saveLightboatSettings: body => request('/settings/lightboat', { method: 'PUT', body }),
     saveSiteSettings: body => request('/settings/site', { method: 'PUT', body }),

@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '从 main 重建已有标签（如 V1.0.1），留空使用当前分支或标签'
+        description: '从 main 重建已有标签（如 v1.0.1 或 v1.0.1-beta.1），留空使用当前分支或标签'
         type: string
         required: false
       publish:
-        description: '将校验通过的附件发布到该标签的 GitHub Release'
+        description: '将校验通过的附件发布到该标签的 GitHub 和 CNB Release'
         type: boolean
         default: false
 
@@ -28,6 +28,7 @@ jobs:
       sha: ${{ steps.source.outputs.sha }}
       tag: ${{ steps.source.outputs.tag }}
       version: ${{ steps.source.outputs.version }}
+      publish: ${{ steps.source.outputs.publish }}
     steps:
       - id: source
         env:
@@ -38,28 +39,35 @@ jobs:
           set -euo pipefail
           sha="$GITHUB_SHA"
           version=0.0.1
+          publish=false
           if [[ -n "$TAG" ]]; then
-            if [[ ! "$TAG" =~ ^[vV][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,5}$ ]]; then
-              echo "::error::Expected vX.Y.Z or VX.Y.Z"
+            number='(0|[1-9][0-9]*)'
+            if [[ ! "$TAG" =~ ^[vV]${number}[.]${number}[.]${number}(-beta[.]${number})?$ ]]; then
+              echo "::error::Expected vX.Y.Z or vX.Y.Z-beta.N"
               exit 1
             fi
+            # Windows Installer requires a numeric ProductVersion.
             version="${TAG:1}"
+            version="${version%%-*}"
             if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
               sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+            fi
+            if [[ "$GITHUB_EVENT_NAME" == push || "$PUBLISH" == true ]]; then
+              publish=true
             fi
           elif [[ "$PUBLISH" == true ]]; then
             echo "::error::Select a version tag to publish"
             exit 1
           fi
           echo "Building $sha with version $version (tag: $TAG)"
-          printf 'sha=%s\ntag=%s\nversion=%s\n' "$sha" "$TAG" "$version" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\ntag=%s\nversion=%s\npublish=%s\n' "$sha" "$TAG" "$version" "$publish" >> "$GITHUB_OUTPUT"
 
   linux:
     needs: resolve
     env:
       VERSION: ${{ needs.resolve.outputs.version }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     services:
       mysql:
         image: mysql:8.4
@@ -122,8 +130,12 @@ jobs:
             npm --prefix "Frontend/$app" run build
           done
       - name: Master, migration and fresh install with TLS pairing
+        env:
+          MASTER_VERSION: ${{ needs.resolve.outputs.tag || 'dev' }}
         run: |
-          python Deploy/master/build.py
+          go test Deploy/master/sign.go Deploy/master/sign_test.go
+          python -m unittest discover -s Deploy/master -p 'test_*.py'
+          python Deploy/master/build.py --version "$MASTER_VERSION"
           timeout 120 python Deploy/master/smoke.py dist
       - name: Guest images and adoption kit
         run: |
@@ -206,7 +218,17 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.resolve.outputs.tag || 'dev' }}
+      BUILD_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            Deploy/master
+            Backend/internal/updater
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
@@ -214,20 +236,35 @@ jobs:
       - name: Check complete distribution
         working-directory: dist
         run: |
-          for file in Master-linux-amd64.tar.gz Controller-PVE-linux-amd64.tar.gz Controller-HyperV-windows-amd64.msi Legacy-linux-amd64.tar.gz Adoption.zip GuestInjector-amd64.zip; do
+          for file in Master-linux-{amd64,arm64}.tar.gz Master-windows-{amd64,arm64}.zip Master-{linux,windows}-{amd64,arm64}.gz Controller-PVE-linux-amd64.tar.gz Controller-HyperV-windows-amd64.msi Legacy-linux-amd64.tar.gz Adoption.zip GuestInjector-amd64.zip; do
             test -s "OpenQZ-$file"
           done
-          sha256sum OpenQZ-* > SHA256SUMS
-          sha256sum -c SHA256SUMS
+          printf '# OpenQZ %s\n# update-schema: 1\n' "$VERSION" > SHA256SUMS
+          LC_ALL=C sha256sum --text OpenQZ-* >> SHA256SUMS
+          tail -n +3 SHA256SUMS | sha256sum -c --strict -
+      - name: Check tag before signing
+        if: needs.resolve.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_READY: ${{ secrets.CNB_TOKEN != '' }}
+        run: |
+          if [[ "$CNB_READY" != true ]]; then
+            echo "::error::Set CNB_TOKEN before publishing to both mirrors"
+            exit 1
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha)" = "$BUILD_SHA"
+      - name: Sign manifest with pinned Ed25519 key
+        if: needs.resolve.outputs.publish == 'true'
+        env:
+          OPENQZ_SIGNING_KEY: ${{ secrets.OPENQZ_SIGNING_KEY }}
+        run: go run Deploy/master/sign.go
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: SHA256SUMS
-          path: dist/SHA256SUMS
-      - name: Release version tag
-        if: needs.resolve.outputs.tag != '' && (github.event_name == 'push' || inputs.publish)
+          path: dist/SHA256SUMS*
+      - name: Publish GitHub release
+        if: needs.resolve.outputs.publish == 'true'
         env:
-          VERSION: ${{ needs.resolve.outputs.tag }}
-          BUILD_SHA: ${{ needs.resolve.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
@@ -238,14 +275,18 @@ jobs:
             exit 1
           fi
           if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null; then
-            gh release create "$VERSION" dist/* --verify-tag --repo "$GITHUB_REPOSITORY" --title "OpenQZ $VERSION" --generate-notes
+            flags=()
+            if [[ "$VERSION" == *-beta.* ]]; then
+              flags+=(--prerelease --latest=false)
+            fi
+            gh release create "$VERSION" dist/* --verify-tag --repo "$GITHUB_REPOSITORY" --title "OpenQZ $VERSION" --generate-notes "${flags[@]}"
             exit 0
           fi
 
           # Preserve the existing release and never mix files from different builds.
           release=$(gh api "$repo/releases/tags/$VERSION")
           missing=()
-          for file in dist/OpenQZ-* dist/SHA256SUMS; do
+          for file in dist/OpenQZ-* dist/SHA256SUMS dist/SHA256SUMS.sig; do
             name=$(basename "$file")
             digest=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | (.digest // "unknown")' <<<"$release")
             if [[ -z "$digest" ]]; then
@@ -258,3 +299,14 @@ jobs:
           if (( ${#missing[@]} )); then
             gh release upload "$VERSION" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
           fi
+      - name: Read published GitHub notes
+        if: needs.resolve.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" | jq -rj '.body // ""' > release-notes.md
+      - name: Publish identical files and notes to CNB
+        if: needs.resolve.outputs.publish == 'true'
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: python3 Deploy/master/publish_cnb.py --tag "$VERSION" --notes release-notes.md --dist dist

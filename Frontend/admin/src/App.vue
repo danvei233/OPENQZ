@@ -5,6 +5,7 @@ import {
   CalendarClock,
   ClipboardList,
   Cpu,
+  Download,
   Layers3,
   LayoutDashboard,
   ListChecks,
@@ -16,7 +17,7 @@ import {
   UserCog,
   UsersRound,
 } from 'lucide-vue-next'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import ThemeButton from './components/ThemeButton.vue'
@@ -24,6 +25,7 @@ import Button from './components/ui/Button.vue'
 import Dialog from './components/ui/Dialog.vue'
 import Input from './components/ui/Input.vue'
 import WorkspaceView from './components/WorkspaceView.vue'
+import { systemUpdateKey, useSystemUpdate } from './composables/useSystemUpdate.js'
 import AdminLayout from './layouts/default.vue'
 import { createAdminApi } from './lib/api.js'
 import { businessId } from './lib/businessId.mjs'
@@ -90,6 +92,8 @@ const api = createAdminApi({
   getToken: () => token.value,
   onExpired: clearSession,
 })
+const updates = useSystemUpdate(api, permissions)
+provide(systemUpdateKey, updates)
 
 const sections = [
   { key: 'overview', label: '控制台', icon: LayoutDashboard, group: '概览' },
@@ -112,6 +116,7 @@ const sections = [
   { key: 'permissions', label: '权限目录', icon: ListTree, group: '系统管理' },
   { key: 'audit-logs', label: '操作日志', icon: ClipboardList, group: '系统管理' },
   { key: 'site-settings', label: '站点设置', icon: Settings, group: '系统管理' },
+  { key: 'system-update', label: '系统更新', icon: Download, group: '系统管理' },
 ]
 function sectionPermission(section) {
   if (section === 'overview')
@@ -126,7 +131,7 @@ function sectionPermission(section) {
     return 'roles.read'
   if (['areas', 'lines', 'ip-pools', 'public-ips', 'private-ips', 'nat-ips', 'images', 'products'].includes(section))
     return 'resources.read'
-  if (['site-settings', 'expiry'].includes(section))
+  if (['site-settings', 'expiry', 'system-update'].includes(section))
     return 'settings.read'
   return `${section}.read`
 }
@@ -440,7 +445,7 @@ function manageInstance() {
   <AdminLayout
     v-else v-model:color-mode="themePreference" :navigation="navigation" :current-tab="currentTab"
     :tabs="bench.tabs" :active-key="bench.activeKey" :username="username" :request-error="requestError" :workspace-notice="workspaceNotice"
-    :site="site"
+    :site="site" :update-status="updates.status.value"
     @open-section="openSection" @activate="activateTab" @close-tab="closeTab" @reorder-tab="reorderTab"
     @refresh-tab="refreshTab" @close-other-tabs="closeOtherTabs" @close-all-tabs="closeAllTabs"
     @manage-instance="manageInstance" @sign-out="signOut" @change-password="openPasswordDialog" @clear-error="requestError = ''" @clear-workspace-notice="workspaceNotice = ''"

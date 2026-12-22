@@ -2,17 +2,20 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
 
 const embedPath = "/admin-instance.html"
+
+// Release builds set this to the entire web tree for the running binary.
+var bundledWeb fs.FS
 
 // Only Vite content-hashed assets can be reused across releases.
 var portalAsset = regexp.MustCompile(`^assets/[^/]+-[A-Za-z0-9_-]{8}\.(js|css|woff2?|png|webp|svg|ico)$`)
@@ -23,23 +26,29 @@ type staticSite struct {
 }
 
 func openStaticSite(dir string, api http.Handler) (http.Handler, func() error, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, nil, err
+	var root *os.Root
+	closeSite := func() error { return nil }
+	if bundledWeb == nil {
+		var err error
+		root, err = os.OpenRoot(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		closeSite = root.Close
 	}
 	for _, name := range []string{"index.html", "admin/index.html", strings.TrimPrefix(embedPath, "/")} {
 		file, info, err := regularFile(root, name)
 		if err != nil {
-			_ = root.Close()
+			_ = closeSite()
 			return nil, nil, fmt.Errorf("required web file %s: %w", name, err)
 		}
 		_ = file.Close()
 		if info.Size() == 0 {
-			_ = root.Close()
+			_ = closeSite()
 			return nil, nil, fmt.Errorf("required web file %s is empty", name)
 		}
 	}
-	return staticSite{root: root, api: api}, root.Close, nil
+	return staticSite{root: root, api: api}, closeSite, nil
 }
 
 func (s staticSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -137,20 +146,24 @@ func (s staticSite) serveFile(w http.ResponseWriter, r *http.Request, name strin
 	return true
 }
 
-func regularFile(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
-	name = filepath.FromSlash(name)
-	info, err := root.Stat(name)
+func regularFile(root *os.Root, name string) (io.ReadSeekCloser, fs.FileInfo, error) {
+	files := bundledWeb
+	if root != nil {
+		files = root.FS()
+	}
+	info, err := fs.Stat(files, name)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, nil, fs.ErrNotExist
 	}
-	file, err := root.Open(name)
+	file, err := files.Open(name)
 	if err != nil {
 		return nil, nil, err
 	}
-	return file, info, nil
+	// Both embed.FS and os.Root.FS provide seekable regular files for range requests.
+	return file.(io.ReadSeekCloser), info, nil
 }
 
 func htmlNavigation(r *http.Request, p string) bool {

@@ -38,6 +38,9 @@ func (s *Server) authorizeAdmin(workspace []workspaceRoute) gin.HandlerFunc {
 		}
 		if !workspaceRoute {
 			resource, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+			if resource == "system-update" {
+				resource = "settings"
+			}
 			permission = resource + ".read"
 			if c.Request.Method != http.MethodGet && resource != "tasks" {
 				permission = resource + ".write"

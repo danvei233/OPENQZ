@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,9 +24,23 @@ import (
 	"openqz/internal/master"
 	"openqz/internal/qz"
 	"openqz/internal/store"
+	"openqz/internal/updater"
 )
 
+var version = "dev"
+var errRestart = errors.New("update worker restart")
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println(version)
+		return
+	}
+	if handled, err := updater.Supervise(version); handled {
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	logs, err := rotatelog.Open(envOr("OPENQZ_LOG_DIR", "./logs"), "openqz.log")
 	if err != nil {
 		log.Fatal("初始化运行日志：", err)
@@ -34,6 +49,9 @@ func main() {
 	gin.DefaultWriter, gin.DefaultErrorWriter = writer, writer
 	log.SetOutput(writer)
 	if err := run(); err != nil {
+		if errors.Is(err, errRestart) {
+			os.Exit(updater.RestartCode)
+		}
 		log.Print(err)
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -123,6 +141,10 @@ func run() error {
 			config.LightboatKey = key
 		}
 	}
+	config.Updater, err = updater.New(version, repository)
+	if err != nil {
+		log.Print("系统更新服务不可用：", err)
+	}
 	handler := mode.guard(httpapi.New(service, config))
 	siteDir := strings.TrimSpace(os.Getenv("OPENQZ_STATIC_DIR"))
 	if !fromEnv && siteDir == "" {
@@ -130,7 +152,7 @@ func run() error {
 			siteDir = "./web"
 		}
 	}
-	if siteDir != "" {
+	if siteDir != "" || bundledWeb != nil {
 		site, closeSite, err := openStaticSite(siteDir, handler)
 		if err != nil {
 			return fmt.Errorf("open static site: %w", err)
@@ -153,6 +175,11 @@ func run() error {
 
 	runtimeCtx, stopRuntime := context.WithCancel(context.Background())
 	defer stopRuntime()
+	var restart <-chan struct{}
+	if config.Updater != nil && !mode.readOnly {
+		config.Updater.Start(runtimeCtx)
+		restart = config.Updater.Restart()
+	}
 	if config.HostHub != nil {
 		go config.Certificates.Run(runtimeCtx)
 		probeDone := make(chan struct{})
@@ -199,13 +226,22 @@ func run() error {
 		IdleTimeout:       60 * time.Second,
 	}
 	serverErrors := make(chan error, 1)
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
 	go func() {
 		log.Printf("OpenQZ API listening on %s", server.Addr)
-		serverErrors <- server.ListenAndServe()
+		serverErrors <- server.Serve(listener)
 	}()
+	if config.Updater != nil && !mode.readOnly {
+		go checkWorker(runtimeCtx, listener.Addr().(*net.TCPAddr), config.Updater)
+	}
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(stop)
+	var result error
 	select {
 	case err := <-serverErrors:
 		stopRuntime()
@@ -213,14 +249,50 @@ func run() error {
 			return fmt.Errorf("serve OpenQZ API: %w", err)
 		}
 		return nil
+	case <-restart:
+		result = errRestart
+	case <-updater.ParentStopped():
 	case <-stop:
-		stopRuntime()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
-			return fmt.Errorf("stop OpenQZ API: %w", err)
+	}
+	stopRuntime()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		return fmt.Errorf("stop OpenQZ API: %w", err)
+	}
+	return result
+}
+
+func checkWorker(ctx context.Context, addr *net.TCPAddr, m *updater.Manager) {
+	if !m.AwaitingHealth() {
+		return
+	}
+	host := addr.IP.String()
+	if addr.IP.IsUnspecified() {
+		host = "127.0.0.1"
+		if addr.IP.To4() == nil {
+			host = "::1"
 		}
-		return nil
+	}
+	target := "http://" + net.JoinHostPort(host, strconv.Itoa(addr.Port)) + "/api/v1/site"
+	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for ctx.Err() == nil {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return
+		}
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				m.Ready()
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
 	}
 }
 

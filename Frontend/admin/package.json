@@ -63,6 +63,7 @@
     "embla-carousel-autoplay": "^8.6.0",
     "embla-carousel-vue": "^8.6.0",
     "lucide-vue-next": "^0.468.0",
+    "mdast-util-from-markdown": "2.0.3",
     "motion-v": "2.4.4",
     "nprogress": "^0.2.0",
     "ofetch": "^1.5.1",

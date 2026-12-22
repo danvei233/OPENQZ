@@ -24,6 +24,7 @@ const sections = {
   'customers': CustomersPage,
   'expiry': ExpirySettingsPage,
   'site-settings': SiteSettingsPage,
+  'system-update': () => import('@/pages/SystemUpdatePage.vue'),
   'tasks': TasksPage,
   'admins': AdminsPage,
   'audit-logs': AuditLogsPage,

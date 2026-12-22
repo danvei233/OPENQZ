@@ -1,8 +1,23 @@
 # 构建与发布
 
-推送 `main` 或提交 PR 后，GitHub Actions 会构建并测试 Linux 和 Windows 安装包，默认 MSI 版本为 `0.0.1`。两端通过后，工作流校验六个文件并生成 `SHA256SUMS`。
+推送 `main` 或提交 PR 后，GitHub Actions 会构建并测试 Linux 和 Windows 安装包，主控标记为 `dev`，默认 MSI 版本为 `0.0.1`。两端通过后，工作流校验附件完整性并生成 `SHA256SUMS`。**分支构建不会发布、签名或自动安装。**
 
-推送 `vX.Y.Z` 或 `VX.Y.Z` 标签会自动发布。工作流保留标签的大小写，只把数字部分传给打包脚本。三个数字的上限分别为 255、255、65535。已有发布页会保留标题和说明，只补传缺少的附件。同名附件的 SHA-256 与本次构建不一致或无法核实时，工作流会停止，不会覆盖文件。
+推送 `vX.Y.Z` 标签发布正式版，`vX.Y.Z-beta.N` 发布预发布版，兼容大写 `V` 前缀。主控版本由标签注入，运行 `openqz --version` 查看。MSI 只使用前三个数字，上限分别为 255、255、65535。已有发布页只补传缺少的附件，同名文件的 SHA256 不一致或无法核实时停止。
+
+## 发布前配置
+
+在 GitHub 仓库 **Settings → Secrets and variables → Actions** 配置两个 Repository secrets：
+
+| 名称 | 内容 |
+| --- | --- |
+| `CNB_TOKEN` | 对 `XiaoheiCloud/openqz` 有 `repo-release:rw` 权限的令牌，仓库必须公开且已有 `main` 分支。只在发布步骤注入，客户端匿名下载。 |
+| `OPENQZ_SIGNING_KEY` | Ed25519 私钥的 32 字节种子，按标准 Base64 编码。须匹配 `Backend/internal/updater/public.key` 中的 32 字节 Base64 公钥。不能填 PEM 文件、十六进制或 64 字节私钥。 |
+
+GitHub 使用工作流自带令牌，只有发布任务可以写 Releases。**不要将私钥、令牌放入源码、构建产物或网页。** 如需独立发行，请在首次构建前换成自己的公钥，调整两边的仓库地址，并离线备份对应私钥。已经安装的主控只信任内嵌公钥，更换公钥需要用旧密钥签发包含新公钥的过渡版本。
+
+每个平台的主控只编译一次，完整安装包与单程序 `.gz` 取自同一个可执行文件。`SHA256SUMS` 前两行是标签与数据库兼容代号，随后是所有附件的哈希；`SHA256SUMS.sig` 为清单原文的 Ed25519 签名。发布任务先在 GitHub 发布，再读取同一份说明，把原文件、清单和签名镜像到 CNB。请同时验收两个发布页。
+
+**兼容代号 `1` 只适用于可安全退回旧程序的数据库变更。** 如果迁移将删除列、改变数据含义或导致旧程序不可用，发布前必须在构建清单和新版验证器中同步提高代号，要求旧版用户备份后手动升级。不要因为客户端拒绝跨代升级就关闭校验。
 
 ## 重建已有标签
 
@@ -10,7 +25,7 @@
 2. 在 `tag` 输入原始标签，例如 `V1.0.1`。两个平台都会使用该标签指向的同一份源码。
 3. 仅验证构建时，保持 `publish` 未勾选。需要发布时，勾选后再点击 **Run workflow**。发布前会再次核对标签指向的提交。
 
-仅发布任务有写权限，无需保存个人令牌。私有仓库的附件沿用仓库访问权限。
+重建只适用于包含当前打包与签名工具的提交。需要匿名在线更新时，应开放对应仓库的发布附件。管理员使用说明见[主控更新与回滚](system-update.md)。
 
 ## 创建新版本
 
@@ -27,13 +42,13 @@ git push origin v1.0.0
 
 ```bash
 python Deploy/controller/build.py pve --version 1.0.0 --out dist
-python Deploy/master/build.py
+python Deploy/master/build.py --version v1.0.0
 python Deploy/master/smoke.py dist
 python -m pip install pycdlib==1.14.0
 pwsh -File Controller/tools/guest-images/Build-GuestPayload.ps1 -OutputDirectory /tmp/oqz-guest
 python Deploy/tools/package.py --guest /tmp/oqz-guest --output dist
 ```
 
-Windows x64 构建机安装 .NET SDK 8，执行 `python Deploy/controller/build.py hyperv --version 1.0.0 --out dist`。将生成的 MSI 与 Linux 的五个包合并，在 `dist` 运行 `sha256sum OpenQZ-* > SHA256SUMS`。可用 `--alpine-cache 目录` 指定已下载的辅助盘和配套 APK，构建器检查固定摘要。
+Windows x64 构建机安装 .NET SDK 8，执行 `python Deploy/controller/build.py hyperv --version 1.0.0 --out dist`。将 MSI 与 Linux 构建机生成的附件合并，清单和签名由正式发布工作流统一生成。可用 `--alpine-cache 目录` 指定已下载的辅助盘和配套 APK，构建器检查固定摘要。
 
 `smoke.py` 在临时目录解压、启动主控、验证安装、登录、CLI 下载、临时 HTTPS 代理、双平台身份配对与重启持久化。发布前另在独立 Hyper-V 和 PVE 宿主机验收真实服务启动、节点在线、测试 VM 的开通、重装、远程、快照和回退。Windows MSI 默认未做代码签名。升级须保留主控数据库与密钥、被控身份和账本，见 [运维手册](getting-started.md)。

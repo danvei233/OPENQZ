@@ -17,9 +17,11 @@ import (
 	"openqz/internal/lightboat"
 	"openqz/internal/master"
 	"openqz/internal/qz"
+	"openqz/internal/updater"
 )
 
 type Config struct {
+	Updater               *updater.Manager
 	Lightboat             *lightboat.Service
 	LightboatKey          string
 	CallbackPublicKey     []byte
@@ -138,6 +140,10 @@ func New(service *master.Service, config Config) http.Handler {
 	admin.GET("/settings/expiry", server.expirySettings)
 	admin.PUT("/settings/expiry", server.saveExpirySettings)
 	admin.GET("/settings/site", server.siteSettings)
+	admin.GET("/system-update", server.systemUpdate)
+	for _, action := range []string{"check", "settings", "enroll", "install", "rollback"} {
+		admin.POST("/system-update/"+action, server.systemUpdate)
+	}
 	admin.PUT("/settings/site", server.saveSiteSettings)
 	admin.GET("/settings/lightboat", server.lightboatSettings)
 	admin.PUT("/settings/lightboat", server.lightboatSettings)

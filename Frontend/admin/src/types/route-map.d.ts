@@ -338,6 +338,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/SystemUpdatePage': RouteRecordInfo<
+      '/SystemUpdatePage',
+      '/SystemUpdatePage',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/tasks/': RouteRecordInfo<
       '/tasks/',
       '/tasks',
@@ -719,6 +726,14 @@ declare module 'vue-router/auto-routes' {
     'src/pages/SiteSettingsPage.vue': {
       routes:
         | '/SiteSettingsPage'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/pages/SystemUpdatePage.vue': {
+      routes:
+        | '/SystemUpdatePage'
       views:
         | never
       pathParamNames:

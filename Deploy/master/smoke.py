@@ -1,4 +1,6 @@
 """Run extracted Linux releases against a fresh local database and trusted test TLS endpoint."""
+import gzip
+import hashlib
 import http.client
 import http.server
 import json
@@ -9,10 +11,35 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import urllib.request
+import zipfile
+
+
+def check_packages(dist):
+    for system, magic in (('linux', b'\x7fELF'), ('windows', b'MZ')):
+        for arch in ('amd64', 'arm64'):
+            base = f'OpenQZ-Master-{system}-{arch}'
+            executable = b'openqz.exe' if system == 'windows' else b'openqz'
+            with (dist/(base + '.gz')).open('rb') as raw:
+                # RFC 1952: fixed 10-byte header, FNAME only, NUL-terminated member name.
+                assert raw.read(10)[3] == 0x08, base
+                assert raw.read(len(executable)+1) == executable + b'\0', base
+            with gzip.open(dist/(base + '.gz'), 'rb') as update:
+                assert update.peek(4).startswith(magic), base
+                expected = hashlib.file_digest(update, 'sha256').digest()
+            if system == 'linux':
+                with tarfile.open(dist/(base + '.tar.gz')) as archive:
+                    with archive.extractfile('openqz-master/openqz') as installed:
+                        actual = hashlib.file_digest(installed, 'sha256').digest()
+            else:
+                with zipfile.ZipFile(dist/(base + '.zip')) as archive:
+                    with archive.open('openqz-master/openqz.exe') as installed:
+                        actual = hashlib.file_digest(installed, 'sha256').digest()
+            assert actual == expected, f'{base} update differs from full installer'
 
 
 def smoke(master, controller, temp):
@@ -58,6 +85,11 @@ def smoke(master, controller, temp):
         origin=f'https://127.0.0.1:{proxy.server_port}'
         credentials={'username':'releaseadmin','password':os.urandom(16).hex()}
         for first in (True,False):
+            if not first:
+                # An upgraded installation may still have an old external web directory.
+                (master/'web').mkdir(exist_ok=True)
+                (master/'web/index.html').write_text('obsolete')
+                env['OPENQZ_STATIC_DIR'] = str(master/'web')
             proc=subprocess.Popen([master/'start.sh'],cwd=master,env=env,stderr=subprocess.PIPE,text=True)
             try:
                 if first:
@@ -89,8 +121,8 @@ def smoke(master, controller, temp):
         proxy.shutdown()
 
 if __name__=='__main__':
-    import tarfile
     dist=Path(sys.argv[1]).resolve()
+    check_packages(dist)
     with tempfile.TemporaryDirectory() as work:
         tmp=Path(work)
         for name in ['Master','Controller-PVE','Legacy']:
