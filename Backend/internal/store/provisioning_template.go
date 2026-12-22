@@ -29,7 +29,7 @@ func (s *Store) EnsureProvisioningTemplate(ctx context.Context) error {
 		}
 		data := map[string]any{
 			"name": "默认开通模板", "cpu": 4, "memoryGB": 4, "dataDiskGB": 30, "bandwidth": 10,
-			"cpuLimit": 80, "isNat": true, "provisioningDefault": true,
+			"cpuLimit": 80, "isNat": true, "provisioningDefault": true, "price": 0,
 		}
 		for suffix := 2; ; suffix++ {
 			var count int64

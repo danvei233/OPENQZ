@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"openqz/domain"
@@ -55,6 +57,13 @@ func (s *Service) validateResource(ctx context.Context, kind string, data, patch
 		}
 	}
 	if kind == "products" {
+		if price, exists := data["price"]; exists {
+			if _, ok := ProductPrice(price); !ok {
+				return fmt.Errorf("%w: 套餐月价须为非负金额，整数最多 14 位，小数最多 2 位", ErrInvalid)
+			}
+		} else {
+			data["price"] = 0
+		}
 		if data["cpu"] == nil || data["memoryGB"] == nil {
 			return fmt.Errorf("%w: 请填写 CPU 核数和内存", ErrInvalid)
 		}
@@ -141,6 +150,31 @@ func (s *Service) validateResource(ctx context.Context, kind string, data, patch
 		}
 	}
 	return nil
+}
+
+var productAmount = regexp.MustCompile(`^[0-9]{1,14}(\.[0-9]{1,2})?$`)
+
+// ProductPrice formats Lightboat's DECIMAL(16,2) in yuan without rounding a
+// malformed amount into a different sale price. Imported rows can use strings.
+func ProductPrice(raw any) (string, bool) {
+	var value string
+	switch v := raw.(type) {
+	case float64:
+		value = strconv.FormatFloat(v, 'f', -1, 64)
+	case int:
+		value = strconv.Itoa(v)
+	case string:
+		value = strings.TrimSpace(v)
+	}
+	if !productAmount.MatchString(value) {
+		return "", false
+	}
+	whole, fraction, _ := strings.Cut(value, ".")
+	whole = strings.TrimLeft(whole, "0")
+	if whole == "" {
+		whole = "0"
+	}
+	return whole + "." + (fraction + "00")[:2], true
 }
 
 type resourceNumber struct {

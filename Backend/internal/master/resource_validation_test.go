@@ -26,6 +26,7 @@ func TestCatalogValidationPreservesSavedValues(t *testing.T) {
 	for _, update := range []map[string]any{
 		{"cpu": 0}, {"cpu": 1.5}, {"memoryGB": 0}, {"cpuLimit": 101},
 		{"snapshotNum": 1001}, {"portNum": -1}, {"memoryGB": "1"},
+		{"price": -1}, {"price": 1.001}, {"price": "free"}, {"price": true}, {"price": nil},
 	} {
 		if _, err := service.SaveResource(ctx, "products", product["id"].(string), update, false); !errors.Is(err, master.ErrInvalid) {
 			t.Fatalf("accepted invalid product update %#v: %v", update, err)

@@ -343,9 +343,38 @@ func (s *Service) catalog(ctx context.Context, action string, f url.Values) (any
 	}
 	out := []row{}
 	switch action {
-	case "line":
+	case "area", "line":
+		areas, err := s.core.Resources(ctx, "areas")
+		if err != nil {
+			return nil, err
+		}
+		// Use the current catalog name, not the copy stored at migration time.
+		byID := make(map[string]row, len(areas))
+		for _, area := range areas {
+			byID[text(area["id"])] = area
+		}
 		for id, l := range lines {
-			out = append(out, row{"id": s.ids["lines"].public(id), "line_name": l["name"], "area_id": s.ids["areas"].public(text(l["areaId"])), "remark": text(l["remark"]), "state": 1})
+			key := text(l["areaId"])
+			area := byID[key]
+			areaID := s.ids["areas"].public(key)
+			if action == "area" {
+				if area == nil || areaID == 0 {
+					continue
+				}
+				state := 1
+				if area["disabled"] == true {
+					state = 2
+				}
+				out = append(out, row{"id": areaID, "area_name": area["name"], "state": state})
+				delete(byID, key)
+				continue
+			}
+			out = append(out, row{
+				"id": s.ids["lines"].public(id), "line_name": l["name"], "state": 1,
+				"area_id": areaID, "area_name": text(area["name"]), "remark": text(l["remark"]),
+				"snapshot_num": number(l["snapshotNum"]), "backup_num": number(l["backupNum"]),
+				"reinstall_num": number(l["reinstallNum"]), "port_num": number(l["portNum"]), "domain_num": number(l["domainNum"]),
+			})
 		}
 	case "product":
 		items, e := s.core.Resources(ctx, "products")
@@ -357,8 +386,24 @@ func (s *Service) catalog(ctx context.Context, action string, f url.Values) (any
 			if line := text(p["lineId"]); p["disabled"] == true || line != "" && lines[line] == nil {
 				continue
 			}
+			price, ok := master.ProductPrice(p["price"])
+			if !ok || price == "0.00" {
+				continue
+			}
 			id := s.ids["products"].public(text(p["id"]))
-			products[text(id)] = row{"id": id, "product_name": p["name"], "host_cpu": number(p["cpu"]), "host_ram": number(p["memoryGB"]), "host_data": number(p["dataDiskGB"]), "bandwidth": number(p["bandwidth"]), "nat_port_num": number(p["portNum"]), "price": cmp.Or(text(p["price"]), "0")}
+			isNAT := 0
+			if p["isNat"] == true {
+				isNAT = 1
+			}
+			products[text(id)] = row{
+				"id": id, "product_name": p["name"], "price": price, "isshow": 1,
+				"host_cpu": number(p["cpu"]), "host_ram": number(p["memoryGB"]), "host_data": number(p["dataDiskGB"]),
+				"bandwidth": number(p["bandwidth"]), "traffic": number(p["trafficGB"]), "ipnum": number(p["ipNum"]),
+				"is_nat": isNAT, "nat_port_num": number(p["portNum"]), "nat_domain_num": number(p["domainNum"]),
+				"snapshot_num": number(p["snapshotNum"]), "backup_num": number(p["backupNum"]),
+				"gpu_resolution": number(p["gpuResolution"]), "gpu_capacity": number(p["gpuCapacity"]),
+				"sort": number(p["sort"]), "remark": text(p["remark"]),
+			}
 		}
 		return products, nil
 	case "mirror_image":

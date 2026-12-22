@@ -100,7 +100,8 @@ func billingFixture(t *testing.T) http.Handler {
 	area := add("areas", map[string]any{"name": "Region"})
 	img := add("images", map[string]any{"name": "Ubuntu 24", "fileName": "noble", "osType": "ubuntu"})
 	line := add("lines", map[string]any{"name": "Test line", "areaId": area, "imageIds": []any{img}, "snapshotNum": 3, "backupNum": 2, "reinstallNum": 3})
-	add("products", map[string]any{"name": "Test product", "cpu": 2, "memoryGB": 4, "lineId": line})
+	add("products", map[string]any{"name": "Test product", "cpu": 2, "memoryGB": 4, "lineId": line, "price": 19.9})
+	add("products", map[string]any{"name": "Local only", "cpu": 2, "memoryGB": 4, "price": 0})
 	pool := add("ip-pools", map[string]any{"name": "pool"})
 	add("private-ips", map[string]any{"poolId": pool, "ip": "172.26.0.2", "netmask": "255.255.0.0"})
 	add("nat-ips", map[string]any{"ip": "192.168.9.2", "netmask": "255.255.255.0", "gateway": "192.168.9.1"})
@@ -118,6 +119,112 @@ func billingFixture(t *testing.T) http.Handler {
 	}
 	return httpapi.New(s, httpapi.Config{Lightboat: adapter, LightboatKey: billingKey})
 }
+func TestLightboatCatalog(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open("sqlite", t.TempDir()+"/catalog.db", make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.EnsureProvisioningTemplate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := master.New(db, billingNode{})
+	save := func(kind, id string, data map[string]any) string {
+		t.Helper()
+		saved, err := s.SaveResource(ctx, kind, id, data, id == "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved["id"].(string)
+	}
+	area := save("areas", "", map[string]any{"name": "旧名称"})
+	line := save("lines", "", map[string]any{"name": "R620", "areaId": area, "areaName": "旧名称", "backupNum": 3})
+	other := save("lines", "", map[string]any{"name": "GMK", "areaId": area})
+	save("areas", area, map[string]any{"name": "山西"})
+	save("products", "", map[string]any{"name": "未定价", "cpu": 1, "memoryGB": 1})
+	save("products", "", map[string]any{"name": "零价", "cpu": 1, "memoryGB": 1, "price": 0})
+	save("products", "", map[string]any{"name": "停用", "cpu": 1, "memoryGB": 1, "price": 5, "disabled": true})
+	adapter, err := lightboat.New(ctx, s, db, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := httpapi.New(s, httpapi.Config{Lightboat: adapter, LightboatKey: billingKey})
+	get := func(path string, target any) {
+		t.Helper()
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("apikey", billingKey)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		var resp struct {
+			Code int
+			Data json.RawMessage
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Code != 1 || json.Unmarshal(resp.Data, target) != nil {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	var lines []map[string]any
+	get("/api/cloud/line?line_id="+line, &lines)
+	if len(lines) != 1 {
+		t.Fatalf("line filter: %v", lines)
+	}
+	if lines[0]["area_name"] != "山西" || lines[0]["backup_num"] != float64(3) {
+		t.Errorf("line: %v", lines)
+	}
+	products := func(query string) map[string]map[string]any {
+		t.Helper()
+		var rows map[string]map[string]any
+		get("/api/cloud/product"+query, &rows)
+		if rows == nil {
+			t.Fatal("expected a product object, not null")
+		}
+		return rows
+	}
+	if local, err := s.Resources(ctx, "products"); err != nil || len(local) != 4 {
+		t.Fatal("missing local templates", local, err)
+	}
+	// Existing catalogs predate price validation and may contain strings.
+	for key, price := range map[string]any{"101": nil, "102": "00.00", "103": "invalid", "104": -1, "105": "0.001"} {
+		data := map[string]any{"name": "legacy-" + key, "cpu": 1, "memoryGB": 1}
+		if price != nil {
+			data["price"] = price
+		}
+		if err := db.SaveResource(ctx, "products", key, data, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows := products(""); len(rows) != 0 {
+		t.Errorf("published local templates: %v", rows)
+	}
+	id := save("products", "", map[string]any{"name": "标准", "cpu": 2, "memoryGB": 4, "price": 19.9, "snapshotNum": 4, "lineId": line})
+	shared := save("products", "", map[string]any{"name": "通用", "cpu": 1, "memoryGB": 2, "price": 0.01})
+	if rows := products("?line_id=" + line); len(rows) != 2 || rows[id]["price"] != "19.90" || rows[id]["snapshot_num"] != float64(4) || rows[shared]["price"] != "0.01" {
+		t.Errorf("priced products: %v", rows)
+	}
+	if rows := products("?line_id=" + other); len(rows) != 1 || rows[shared] == nil {
+		t.Errorf("cross-line products: %v", rows)
+	}
+	save("products", id, map[string]any{"price": 0})
+	if rows := products(""); len(rows) != 1 || rows[id] != nil {
+		t.Errorf("zeroed product still published: %v", rows)
+	}
+	save("products", shared, map[string]any{"price": "99999999999999.99"})
+	if rows := products(""); rows[shared]["price"] != "99999999999999.99" {
+		t.Errorf("lost cents: %v", rows)
+	}
+	var areas []map[string]any
+	get("/index.php/api/cloud/area", &areas)
+	if len(areas) != 1 || areas[0]["area_name"] != "山西" || areas[0]["id"] != lines[0]["area_id"] {
+		t.Errorf("areas: %v", areas)
+	}
+	save("areas", area, map[string]any{"disabled": true})
+	get("/api/cloud/area", &areas)
+	if len(areas) != 1 || areas[0]["state"] != float64(2) {
+		t.Errorf("disabled area marked active: %v", areas)
+	}
+}
+
 func TestLightboatAuthAndTicket(t *testing.T) {
 	h := billingFixture(t)
 	call := func(path, body, key string) *httptest.ResponseRecorder {

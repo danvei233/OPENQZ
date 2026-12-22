@@ -5,6 +5,14 @@ export function cn(...inputs) {
   return twMerge(clsx(inputs))
 }
 
+export function productPrice(value) {
+  const price = String(value ?? 0).trim()
+  if (!/^\d{1,14}(?:\.\d{1,2})?$/.test(price))
+    return '价格无效'
+  const [yuan, cents = ''] = price.split('.')
+  return `¥${Number(yuan)}.${cents.padEnd(2, '0')}`
+}
+
 export const nodeTypeLabels = { kvm: 'KVM', hyperv: 'Hyper-V' }
 export const taskActionLabels = { create: '开通', start: '开机', stop: '关机', restart: '重启', reinstall: '系统重装', update: '修改配置', delete: '删除', poweroff: '强制断电', lock: '锁定', unlock: '解锁', recreate: '重建', migrate: '跨节点迁移', reset_network: '重置网络', ip_add: '分配 IP', ip_remove: '移除 IP', ip_primary: '设置主 IP', rule_add: '添加网络规则', rule_remove: '删除网络规则', rule_reapply: '重新下发网络规则' }
 Object.assign(taskActionLabels, { 'password': '修改系统密码', 'panel-password': '修改面板密码', 'sync-time': '时间同步', 'iso-mount': '挂载或卸载 ISO', 'boot-order': '修改启动顺序', 'guest-grow-root': '扩展系统分区' })

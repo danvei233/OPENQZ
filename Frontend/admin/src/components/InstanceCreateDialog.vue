@@ -10,6 +10,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 
 import { businessId } from '../lib/businessId.mjs'
+import { productPrice } from '../lib/display.js'
 import { capacityShare, nodeCapacity, systemPools } from '../lib/provisioningCapacity.mjs'
 import InstanceConfigurationFields from '../pages/InstanceConfigurationFields.vue'
 import Feedback from './Feedback.vue'
@@ -830,6 +831,7 @@ async function save() {
                     <button v-for="item in templates" :key="item.id" type="button" class="template-option" :aria-pressed="matchId(item, productId) && productMatches" :disabled="saving" @click="selectProduct(item.id)">
                       <span class="template-name"><Box /><strong>{{ item.name }}</strong><Check v-if="matchId(item, productId) && productMatches" class="template-check" /></span>
                       <span class="template-spec">{{ item.cpu }} 核 · {{ item.memoryGB }} GB</span>
+                      <span class="text-sm font-medium tabular-nums">{{ productPrice(item.price) }} / 月</span>
                     </button>
                   </div>
                   <div class="spec-grid">
@@ -1030,10 +1032,11 @@ async function save() {
               </section>
               <section>
                 <h4 class="provision-title">
-                  <Coins /> 费用预估
+                  <Coins /> 套餐月价
                 </h4>
                 <div class="provision-cost">
-                  <strong>自定义</strong><span> / 月</span>
+                  <strong class="tabular-nums">{{ productMatches ? productPrice(product.price) : '自定义' }}</strong>
+                  <span v-if="productMatches && Number(product.price ?? 0) === 0"> · 仅本地</span>
                 </div>
               </section>
             </aside>

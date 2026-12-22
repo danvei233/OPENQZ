@@ -12,7 +12,7 @@ import PageHeader from '../components/PageHeader.vue'
 import Button from '../components/ui/Button.vue'
 import Dialog from '../components/ui/Dialog.vue'
 import Input from '../components/ui/Input.vue'
-import { displayTime } from '../lib/display.js'
+import { displayTime, productPrice } from '../lib/display.js'
 import { useCollection } from '../lib/useCollection.js'
 
 const props = defineProps({ api: { type: Object, required: true }, active: Boolean, kind: { type: String, required: true }, permissions: { type: Array, default: () => [] } })
@@ -43,6 +43,7 @@ const imageFields = [
 ]
 const productFields = [
   { key: 'name', label: '套餐名称', required: true },
+  { key: 'price', label: '月价（元）', type: 'price', default: '0' },
   { key: 'cpu', label: 'CPU 核数', type: 'number', required: true, min: 1, max: 256, default: 1 },
   { key: 'memoryGB', label: '内存（GB）', type: 'number', required: true, min: 0.125, max: 2048, step: 0.125, default: 1 },
   { key: 'dataDiskGB', label: '数据盘（GB）', type: 'number', max: 131072 },
@@ -81,6 +82,8 @@ function edit(row) {
   for (const key of Object.keys(form)) delete form[key]
   for (const field of fields.value) form[field.key] = field.default ?? (['number', 'resolution'].includes(field.type) ? 0 : '')
   Object.assign(form, { id: '', isNat: false }, row || {})
+  if (!isImage.value)
+    form.price = String(form.price ?? 0)
   formError.value = ''
   open.value = true
 }
@@ -173,6 +176,9 @@ watch(() => props.kind, () => {
             <template v-if="isImage">
               <TableHead>系统类型</TableHead><TableHead>排序</TableHead><TableHead>备注</TableHead>
             </template>
+            <TableHead v-else>
+              月价
+            </TableHead>
             <TableHead>创建时间</TableHead><TableHead v-if="isImage">
               更新时间
             </TableHead>
@@ -197,6 +203,10 @@ watch(() => props.kind, () => {
             <template v-if="isImage">
               <TableCell>{{ row.osType }}</TableCell><TableCell>{{ row.sort ?? '—' }}</TableCell><TableCell>{{ row.remark || '—' }}</TableCell>
             </template>
+            <TableCell v-else class="whitespace-nowrap tabular-nums">
+              {{ productPrice(row.price) }}
+              <span v-if="Number(row.price ?? 0) === 0" class="ml-2 text-xs text-muted-foreground">仅本地</span>
+            </TableCell>
             <TableCell class="whitespace-nowrap">
               {{ displayTime(row.createdAt) }}
             </TableCell>
@@ -235,6 +245,10 @@ watch(() => props.kind, () => {
             <option value="3">1600 × 1200</option>
             <option value="4">1920 × 1200</option>
           </NativeSelect>
+          <template v-else-if="field.type === 'price'">
+            <Input v-model="form.price" inputmode="decimal" required pattern="[0-9]{1,14}([.][0-9]{1,2})?" title="请输入非负金额，整数最多 14 位，小数最多 2 位" />
+            <span class="text-xs text-muted-foreground">最多两位小数。填 0 仅供本地开通，正价套餐才会同步给财务系统。</span>
+          </template>
           <Input v-else v-model="form[field.key]" :type="field.type || 'text'" :required="field.required" :min="field.type === 'number' ? (field.min ?? 0) : undefined" :max="field.max" :step="field.type === 'number' ? (field.step ?? 1) : undefined" />
         </label>
       </div>

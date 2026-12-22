@@ -15,7 +15,7 @@ const dialog = { props: ['open'], template: '<section v-if="open"><slot /></sect
 
 it('saves billing placement policies and shows a per-node image diagnostic', async () => {
   const api = {
-    listResources: vi.fn(async (kind: string) => kind === 'lines' ? [{ id: '5', name: '线路 A', areaId: '3' }] : [{ id: '3', name: '地区 A' }]),
+    listResources: vi.fn(async (kind: string) => kind === 'lines' ? [{ id: '5', name: '线路 A', areaId: '3', areaName: '迁移时的旧名' }] : [{ id: '3', name: '地区 A' }]),
     updateResource: vi.fn(),
     lineImages: vi.fn(async () => ({ managed: true, nodes: [{ name: 'Host A', nodeId: '6', images: [{ file: 'os-guest.vhdx', systemId: 'debian12', id: 77 }] }], images: [{ id: 77 }] })),
   }
@@ -25,6 +25,10 @@ it('saves billing placement policies and shows a per-node image diagnostic', asy
   })
   try {
     await flushPromises()
+    expect(view.get('tbody').text()).toContain('地区 A')
+    expect(view.get('tbody').text()).not.toContain('迁移时的旧名')
+    await view.get('input[aria-label="搜索线路"]').setValue('地区 A')
+    expect(view.get('tbody').text()).toContain('线路 A')
     await view.findAll('button').find(b => b.text() === '节点镜像')!.trigger('click')
     await flushPromises()
     expect(view.text()).toContain('debian12')

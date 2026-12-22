@@ -150,7 +150,7 @@ func (s *Service) Instance(ctx context.Context, f url.Values) (master.Instance, 
 }
 func (s *Service) execute(ctx context.Context, action string, f url.Values) (any, error) {
 	switch action {
-	case "line", "product", "mirror_image":
+	case "area", "line", "product", "mirror_image":
 		return s.catalog(ctx, action, f)
 	case "hostlist":
 		return s.list(ctx, f)

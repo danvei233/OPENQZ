@@ -38,7 +38,7 @@ func TestOpenQZ(t *testing.T) {
 	}
 	products, e := c.ListProducts(ctx, line)
 	check(e)
-	if len(products) != 1 || products[0].MemoryGB != 4 {
+	if len(products) != 1 || products[0].MemoryGB != 4 || products[0].Price != 1990 {
 		t.Fatal(products)
 	}
 	found, e := c.ListHostSimple(ctx, "vm-1")

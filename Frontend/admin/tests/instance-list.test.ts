@@ -188,7 +188,10 @@ it('opens an instance with a selected line, node, image, and address from the po
       { id: 53, name: 'Windows Server 2022', fileName: 'windows-2022', osType: 'windows' },
       { id: 'deprecated', name: '停用镜像', fileName: 'deprecated', osType: 'ubuntu', disabled: true },
     ],
-    products: [{ id: 61, name: '仅系统盘', cpu: 1, memoryGB: 1, dataDiskGB: 0, portNum: 17, domainNum: 15 }],
+    products: [
+      { id: 61, name: '仅系统盘', price: 19.9, cpu: 1, memoryGB: 1, dataDiskGB: 0, portNum: 17, domainNum: 15 },
+      { id: 62, name: '本地模板', cpu: 2, memoryGB: 4 },
+    ],
   }
   const api = {
     instances: vi.fn().mockResolvedValue([]),
@@ -228,6 +231,9 @@ it('opens an instance with a selected line, node, image, and address from the po
   expect(api.instanceNetworkCandidates).toHaveBeenCalledExactlyOnceWith(31)
   await next()
   expect(create.get('[aria-label="规格模板"] button').attributes('aria-pressed')).toBe('true')
+  expect(create.get('[aria-label="规格模板"] button').text()).toContain('¥19.90')
+  expect(create.get('[aria-label="规格模板"]').text()).toContain('¥0.00')
+  expect(create.get('aside[aria-label="配置概览"]').text()).toContain('¥19.90')
   expect(create.find('select').exists()).toBe(false)
   expect(create.get('[data-metric="cpu"]').text()).toContain('6.3%')
   expect(create.get('[data-metric="memory"]').text()).toContain('6.3%')
@@ -236,6 +242,7 @@ it('opens an instance with a selected line, node, image, and address from the po
   const cpuPlus = create.get('[aria-label="增加CPU（核）"]')
   await cpuPlus.trigger('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse' })
   await cpuPlus.trigger('pointerup', { button: 0, pointerId: 1, pointerType: 'mouse' })
+  expect(create.get('aside[aria-label="配置概览"]').text()).not.toContain('¥19.90')
   await create.get('input[placeholder="留空自动生成"]').setValue('vm-one')
   await click('半年')
   const date = create.get<HTMLInputElement>('#provision-expiry').element.value

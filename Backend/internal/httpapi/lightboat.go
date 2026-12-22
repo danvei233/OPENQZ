@@ -17,7 +17,7 @@ func (s *Server) lightboatRoutes(r *gin.Engine) {
 		return
 	}
 	for _, base := range []string{"/index.php/api/cloud/", "/api/cloud/"} {
-		for _, a := range strings.Fields("task_info line product mirror_image hostlist security_acl_list nat_acl_list findport") {
+		for _, a := range strings.Fields("task_info area line product mirror_image hostlist security_acl_list nat_acl_list findport") {
 			r.GET(base+a, s.lightboatAction(a))
 		}
 		for _, a := range strings.Fields("task_info create_host hostinfo start shutdown reboot reset_os reset_password elastic_update lock unlock renew delete panel vnc_view monitor add_port_host remove_port_host backups_list backups_add backups_del backups_restore snapshot_list snapshot_add snapshot_del snapshot_restore security_acl_add security_acl_del") {

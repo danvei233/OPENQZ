@@ -49,6 +49,7 @@ const pageSize = ref(DEFAULT_PAGE_SIZE)
 const selected = ref([])
 const selectedIds = computed(() => new Set(selected.value))
 const areaNames = computed(() => new Map(areas.value.map(area => [businessId(area.id), area.name])))
+const areaName = row => areaNames.value.get(businessId(row.areaId)) || row.areaName || ''
 const poolNames = computed(() => new Map(pools.value.map(pool => [businessId(pool.id), pool.name])))
 const filters = computed(() => ({
   text: query.value.trim().toLowerCase(),
@@ -67,9 +68,9 @@ const filtered = computed(() => {
     (!usage || (usage === 'used') === Boolean(row.instanceId || row.used))
     && (!pool || businessId(row.poolId) === pool)
     && (!state || (state === 'enabled') === !row.disabled)
-    && (!area || (row.areaName || areaNames.value.get(businessId(row.areaId)) || '').toLowerCase().includes(area))
+    && (!area || areaName(row).toLowerCase().includes(area))
     && (!instance || (row.instanceName || '').toLowerCase().includes(instance))
-    && (!text || [row.id, row.name, row.ip, row.netmask, row.gateway, row.remark, row.instanceName, row.areaName, row.poolName].join(' ').toLowerCase().includes(text)),
+    && (!text || [row.id, row.name, row.ip, row.netmask, row.gateway, row.remark, row.instanceName, areaName(row), row.poolName].join(' ').toLowerCase().includes(text)),
   )
 })
 const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
@@ -341,7 +342,7 @@ function selectPage(checked) {
               </TableCell>
             </template>
             <TableCell v-if="kind === 'lines'">
-              {{ row.areaName || areaNames.get(businessId(row.areaId)) || '—' }}
+              {{ areaName(row) || '—' }}
               <Button v-if="permissions.includes('nodes.read')" class="ml-2" size="sm" variant="outline" @click="inspectLine = row">
                 节点镜像
               </Button>
