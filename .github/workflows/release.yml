@@ -259,7 +259,7 @@ jobs:
       - name: Verify publisher configuration on the trusted main branch
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'danvei233/OPENQZ'
         env:
-          UPDATE_PUBLIC_KEY: ${{ secrets.UPDATE_PUBLIC_KEY }}
+          UPDATE_PUBLIC_KEY: ${{ secrets.UPDATE_PUBLIC_KEY || vars.UPDATE_PUBLIC_KEY }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           CNB_READY: ${{ secrets.CNB_TOKEN != '' }}
         run: |
@@ -269,7 +269,7 @@ jobs:
         if: needs.resolve.outputs.publish == 'true'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-          UPDATE_PUBLIC_KEY: ${{ secrets.UPDATE_PUBLIC_KEY }}
+          UPDATE_PUBLIC_KEY: ${{ secrets.UPDATE_PUBLIC_KEY || vars.UPDATE_PUBLIC_KEY }}
         run: go run Deploy/master/sign.go
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

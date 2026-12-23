@@ -6,15 +6,15 @@
 
 ## 发布前配置
 
-在 GitHub 仓库 **Settings → Secrets and variables → Actions** 配置以下三个 Repository secrets：
+在 GitHub 仓库 **Settings → Secrets and variables → Actions** 配置两个必填的 Repository secrets。公钥已经内置，无需重复填写。
 
 | 名称 | 内容 |
 | --- | --- |
 | `CNB_TOKEN` | 原始令牌，不做 Base64 编码。需要 `XiaoheiCloud/openqz` 的 `repo-release:rw` 权限，仓库必须公开且已有 `main` 分支。客户端匿名下载。 |
 | `UPDATE_SIGNING_KEY` | Ed25519 私钥的 32 字节种子，按标准 Base64 编码。不能填 PEM、十六进制或 64 字节私钥。 |
-| `UPDATE_PUBLIC_KEY` | 配套的 32 字节公钥，按标准 Base64 编码。必须与 `Update/updater/public.key` 一致。 |
+| `UPDATE_PUBLIC_KEY`（可选） | 额外核对用的公钥，支持 Repository secret 或 Variable，前者优先。设置时必须是与 `Update/updater/public.key` 一致的 32 字节公钥，按标准 Base64 编码。 |
 
-主仓库推送到 `main` 会检查密钥是否匹配以及 CNB 令牌是否配置。正式发布和 Beta 发布都会先校验密钥再签名。主控与两种被控共用公钥，使用各自平台独立的附件，不可互换。
+主仓库推送到 `main` 会检查密钥是否匹配以及 CNB 令牌是否配置。正式发布和 Beta 发布都会先校验密钥再签名。**无论是否另填公钥，从私钥推导的公钥都必须与程序内置公钥一致，否则停止发布。** 主控与两种被控共用公钥，使用各自平台独立的附件，不可互换。
 
 GitHub 使用工作流自带令牌，只有发布任务可以写 Releases。**不要将私钥、令牌放入源码、构建产物或网页。** 如需独立发行，请在首次构建前换成自己的公钥，调整两边的仓库地址，并离线备份对应私钥。已经安装的主控只信任内嵌公钥，更换公钥需要用旧密钥签发包含新公钥的过渡版本。
 

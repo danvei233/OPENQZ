@@ -23,9 +23,20 @@ func TestSignPinnedRelease(t *testing.T) {
 	if ed25519.Verify(public, manifest[1:], sig) {
 		t.Fatal("accepted altered manifest")
 	}
+	t.Setenv("UPDATE_PUBLIC_KEY", "")
+	if sig, err := sign(manifest, pinned, seed); err != nil || !ed25519.Verify(public, manifest, sig) {
+		t.Fatalf("missing optional CI public key should use the embedded key: %v", err)
+	}
+	if _, err := sign(manifest, pinned, encode(make([]byte, 32))); err == nil {
+		t.Fatal("accepted a different signing key without the optional CI public key")
+	}
+	t.Setenv("UPDATE_PUBLIC_KEY", encode(public))
 	for _, invalid := range []string{"", "!!!", encode(private), encode(make([]byte, 32))} {
 		if _, err := sign(manifest, pinned, invalid); err == nil {
 			t.Fatal("accepted invalid or unpinned signing key")
+		}
+		if invalid == "" {
+			continue
 		}
 		t.Setenv("UPDATE_PUBLIC_KEY", invalid)
 		if _, err := sign(manifest, pinned, seed); err == nil {

@@ -21,12 +21,16 @@ func sign(manifest, public []byte, secret string) ([]byte, error) {
 	if err != nil || len(expected) != ed25519.PublicKeySize {
 		return nil, errors.New("invalid embedded update public key")
 	}
-	configured, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("UPDATE_PUBLIC_KEY")))
-	if err != nil || !bytes.Equal(expected, configured) {
-		return nil, errors.New("UPDATE_PUBLIC_KEY must match the base64 Ed25519 public key embedded in the master and controllers")
-	}
+	// The key built into every executable is authoritative. A separately
+	// configured public key is an additional check, never a replacement.
 	if !bytes.Equal(expected, key.Public().(ed25519.PublicKey)) {
-		return nil, errors.New("UPDATE_SIGNING_KEY does not match UPDATE_PUBLIC_KEY")
+		return nil, errors.New("UPDATE_SIGNING_KEY does not match Update/updater/public.key")
+	}
+	if value := os.Getenv("UPDATE_PUBLIC_KEY"); value != "" {
+		configured, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
+		if err != nil || !bytes.Equal(expected, configured) {
+			return nil, errors.New("UPDATE_PUBLIC_KEY must match Update/updater/public.key when set")
+		}
 	}
 	return ed25519.Sign(key, manifest), nil
 }
