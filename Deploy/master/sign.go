@@ -14,26 +14,41 @@ import (
 func sign(manifest, public []byte, secret string) ([]byte, error) {
 	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(secret))
 	if err != nil || len(seed) != ed25519.SeedSize {
-		return nil, errors.New("OPENQZ_SIGNING_KEY must be a base64-encoded 32-byte Ed25519 seed")
+		return nil, errors.New("UPDATE_SIGNING_KEY must be a base64-encoded 32-byte Ed25519 seed")
 	}
 	key := ed25519.NewKeyFromSeed(seed)
 	expected, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(public)))
-	if err != nil || !bytes.Equal(expected, key.Public().(ed25519.PublicKey)) {
-		return nil, errors.New("signing key does not match the master updater public key")
+	if err != nil || len(expected) != ed25519.PublicKeySize {
+		return nil, errors.New("invalid embedded update public key")
+	}
+	configured, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("UPDATE_PUBLIC_KEY")))
+	if err != nil || !bytes.Equal(expected, configured) {
+		return nil, errors.New("UPDATE_PUBLIC_KEY must match the base64 Ed25519 public key embedded in the master and controllers")
+	}
+	if !bytes.Equal(expected, key.Public().(ed25519.PublicKey)) {
+		return nil, errors.New("UPDATE_SIGNING_KEY does not match UPDATE_PUBLIC_KEY")
 	}
 	return ed25519.Sign(key, manifest), nil
 }
 
 func main() {
-	public, err := os.ReadFile("Backend/internal/updater/public.key")
+	public, err := os.ReadFile("Update/updater/public.key")
 	if err != nil {
 		log.Fatal(err)
+	}
+	secret := os.Getenv("UPDATE_SIGNING_KEY")
+	if len(os.Args) == 2 && os.Args[1] == "--check" {
+		if _, err := sign([]byte("OpenQZ publisher key check"), public, secret); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("Publisher keys match the embedded update key")
+		return
 	}
 	manifest, err := os.ReadFile("dist/SHA256SUMS")
 	if err != nil {
 		log.Fatal(err)
 	}
-	signature, err := sign(manifest, public, os.Getenv("OPENQZ_SIGNING_KEY"))
+	signature, err := sign(manifest, public, secret)
 	if err != nil {
 		log.Fatal(err)
 	}

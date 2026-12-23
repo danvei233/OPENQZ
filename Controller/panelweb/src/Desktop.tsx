@@ -191,7 +191,7 @@ export function Desktop({dashboard:Dashboard}: {dashboard:ComponentType<{localAc
   const hostId = state?.hostId;
   useEffect(()=>{
     setDialog(undefined);
-    if (!hostId) {
+    if (hostId === 0) {
       clearReadCache();
       if (location.hash) history.replaceState(null,"",location.pathname);
     }

@@ -15,6 +15,7 @@ func TestSignPinnedRelease(t *testing.T) {
 	seed := encode(private.Seed())
 	pinned := []byte(encode(public) + "\n")
 	manifest := []byte("# OpenQZ v1.2.3-beta.4\n0123456789  fixture.gz\n")
+	t.Setenv("UPDATE_PUBLIC_KEY", encode(public))
 	sig, err := sign(manifest, pinned, seed)
 	if err != nil || len(sig) != 64 || !ed25519.Verify(public, manifest, sig) {
 		t.Fatalf("unexpected signature: %v", err)
@@ -26,5 +27,13 @@ func TestSignPinnedRelease(t *testing.T) {
 		if _, err := sign(manifest, pinned, invalid); err == nil {
 			t.Fatal("accepted invalid or unpinned signing key")
 		}
+		t.Setenv("UPDATE_PUBLIC_KEY", invalid)
+		if _, err := sign(manifest, pinned, seed); err == nil {
+			t.Fatal("ignored invalid UPDATE_PUBLIC_KEY")
+		}
+		t.Setenv("UPDATE_PUBLIC_KEY", encode(public))
+	}
+	if _, err := sign(manifest, []byte(encode(make([]byte, 32))), seed); err == nil {
+		t.Fatal("accepted a CI key not embedded in the binaries")
 	}
 }

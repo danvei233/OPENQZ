@@ -1,4 +1,4 @@
-// Package updater manages master updates. Only the supervisor replaces binaries.
+// Package updater manages master and controller updates. Only the supervisor replaces binaries.
 package updater
 
 import (
@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"openqz/internal/updatesource"
+	"openqz/update/updatesource"
 )
 
 type Repository interface {
@@ -48,6 +48,7 @@ type Status struct {
 }
 
 type Manager struct {
+	product                    updatesource.Product
 	mu                         sync.Mutex
 	prefs                      preferences
 	repo                       Repository
@@ -74,11 +75,19 @@ func containerized() bool {
 }
 
 func New(version string, repo Repository) (*Manager, error) {
+	return newManager(updatesource.Master, version, repo)
+}
+
+func NewController(version string, repo Repository) (*Manager, error) {
+	return newManager(updatesource.Controller, version, repo)
+}
+
+func newManager(product updatesource.Product, version string, repo Repository) (*Manager, error) {
 	exe, e := os.Executable()
 	if e != nil {
 		return nil, e
 	}
-	m := &Manager{current: version, exe: exe, dir: workdir(exe), repo: repo, restart: make(chan struct{}), ctx: context.Background(),
+	m := &Manager{product: product, current: version, exe: exe, dir: workdir(exe, product), repo: repo, restart: make(chan struct{}), ctx: context.Background(),
 		prefs: preferences{Settings: Settings{"auto", "release", true}}, enrolling: map[string]enrollment{}, attempts: map[string]limit{}}
 	b, e := repo.LoadUpdateSettings()
 	if e != nil {
@@ -98,9 +107,9 @@ func New(version string, repo Repository) (*Manager, error) {
 	case !isRelease(version):
 		m.blocked = "当前为开发构建，请使用带版本号的正式安装包启动。"
 	case os.Getenv(workerEnv) == "":
-		m.blocked = "未检测到更新守护进程，请从正式安装包重新启动主控。"
+		m.blocked = "未检测到更新守护进程，请从正式安装包重新启动服务。"
 	case os.Getenv(workerEnv) == "readonly":
-		m.blocked = "安装目录不可写，请检查主控服务账号的目录权限。"
+		m.blocked = "安装目录不可写，请检查服务账号的目录权限。"
 	}
 	return m, nil
 }
@@ -137,7 +146,7 @@ func (m *Manager) Check(ctx context.Context) error {
 	cfg := m.prefs.Settings
 	m.checking = true
 	m.mu.Unlock()
-	release, statuses, err := updatesource.Check(ctx, cfg.Source, cfg.Channel)
+	release, statuses, err := m.product.Check(ctx, cfg.Source, cfg.Channel)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.checking = false
@@ -252,7 +261,7 @@ func (m *Manager) prepare(j journal, release *updatesource.Release) {
 				m.active.Progress = 80
 				m.mu.Unlock()
 				var e error
-				data, e = trustedPackage(release.Tag, path, sums, sig)
+				data, e = trustedPackage(m.product, release.Tag, path, sums, sig)
 				return e
 			})
 		if path != "" {

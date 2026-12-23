@@ -5,6 +5,7 @@ openqz.json
 openqz.json.pending
 openqz.env
 .openqz-update/
+.openqz-controller-update/
 openqz-seed.b64
 remote-acme.json
 !/.gitattributes
@@ -14,6 +15,7 @@ remote-acme.json
 !/Controller/
 !/Deploy/
 !/domain/
+!/Update/
 !/docs/
 !/Frontend/
 node_modules/
@@ -34,7 +36,7 @@ __pycache__/
 *.db*
 *.sqlite*
 *.key
-!/Backend/internal/updater/public.key
+!/Update/updater/public.key
 *.pem
 *.pfx
 *.p12

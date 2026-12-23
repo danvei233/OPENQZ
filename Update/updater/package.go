@@ -17,6 +17,7 @@ import (
 
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 	"github.com/creativeprojects/go-selfupdate/update"
+	"openqz/update/updatesource"
 )
 
 //go:embed public.key
@@ -24,7 +25,6 @@ var publicKey string
 
 const maxProgram = 512 << 20
 
-func assetName() string          { return fmt.Sprintf("OpenQZ-Master-%s-%s.gz", runtime.GOOS, runtime.GOARCH) }
 func fileDigest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func digestPath(path string) (string, error) {
 	f, e := os.Open(path)
@@ -38,17 +38,21 @@ func digestPath(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
-func trustedPackage(tag, path string, sums, sig []byte) ([]byte, error) {
+func trustedPackage(product updatesource.Product, tag, path string, sums, sig []byte) ([]byte, error) {
 	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(publicKey))
 	if err != nil || len(key) != ed25519.PublicKeySize {
 		return nil, errors.New("内置签名公钥无效")
 	}
-	return verifyPackage(key, tag, path, sums, sig)
+	return verifyPackage(product, key, tag, path, sums, sig)
 }
 
 // The signed tag and schema epoch bind every asset to this release. A package
 // that needs a non-backwards-compatible migration requires a manual upgrade.
-func verifyPackage(pub ed25519.PublicKey, tag, path string, sums, sig []byte) ([]byte, error) {
+func verifyPackage(product updatesource.Product, pub ed25519.PublicKey, tag, path string, sums, sig []byte) ([]byte, error) {
+	asset := product.Asset()
+	if asset == "" {
+		return nil, errors.New("未识别的更新目标")
+	}
 	if !ed25519.Verify(pub, sums, sig) {
 		return nil, errors.New("发布者签名验证失败")
 	}
@@ -62,7 +66,7 @@ func verifyPackage(pub ed25519.PublicKey, tag, path string, sums, sig []byte) ([
 	expected := ""
 	for _, line := range lines[2:] {
 		hash, name, ok := strings.Cut(line, "  ")
-		if !ok || name != assetName() {
+		if !ok || name != asset {
 			continue
 		}
 		if expected != "" || len(hash) != 64 {
@@ -86,7 +90,11 @@ func verifyPackage(pub ed25519.PublicKey, tag, path string, sums, sig []byte) ([
 		return nil, e
 	}
 	// Use only a single gzip stream. No archive names are ever used for I/O.
-	r, e := selfupdate.DecompressCommand(f, assetName(), "openqz", runtime.GOOS, runtime.GOARCH)
+	command := "openqz"
+	if product == updatesource.Controller {
+		command = "openqz-controller"
+	}
+	r, e := selfupdate.DecompressCommand(f, asset, command, runtime.GOOS, runtime.GOARCH)
 	if e != nil {
 		return nil, errors.New("无法打开更新包")
 	}

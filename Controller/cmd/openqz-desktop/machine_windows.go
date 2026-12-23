@@ -70,6 +70,30 @@ func (m *machine) Inspect() (hostdesktop.Binding, error) {
 	return state, nil
 }
 
+// Use the same SCM PID-checked pipe as the panel API. Never follow redirects.
+func (m *machine) PanelIndex(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://controller.local/", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := m.transport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+		return nil, errors.New("控制器首页不可用")
+	}
+	const maxIndex = 256 << 10
+	page, err := io.ReadAll(io.LimitReader(resp.Body, maxIndex+1))
+	if err != nil || len(page) > maxIndex {
+		return nil, errors.New("读取控制器首页失败")
+	}
+	return page, nil
+}
+
 func (m *machine) setup(ctx context.Context, flag string) error {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()

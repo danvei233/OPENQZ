@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -104,9 +103,6 @@ type entry struct {
 	} `json:"assets"`
 }
 
-// Unlike the installer tarball, this asset contains only the gzipped executable.
-var packageName = regexp.MustCompile(`^OpenQZ-Master-[a-z0-9]+-[a-z0-9]+\.gz$`)
-
 func (s source) release(e entry) *selfupdate.HttpRelease {
 	if e.Draft || !strings.HasPrefix(e.Tag, "v") && !strings.HasPrefix(e.Tag, "V") {
 		return nil
@@ -126,7 +122,7 @@ func (s source) release(e entry) *selfupdate.HttpRelease {
 		case "SHA256SUMS.sig":
 			sig = true
 		default:
-			if packageName.MatchString(a.Name) && a.Size > 0 && a.Size <= maxPackageSize {
+			if a.Name == s.product.Asset() && a.Size > 0 && a.Size <= maxPackageSize {
 				r.Assets = append(r.Assets, &selfupdate.HttpAsset{ID: packageID, Name: a.Name, Size: int(a.Size), URL: s.download + e.Tag + "/" + a.Name})
 			}
 		}

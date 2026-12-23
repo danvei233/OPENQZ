@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"openqz/update/updatesource"
 )
 
 // Run a real parent and worker from the file that will be renamed. In
@@ -38,7 +40,7 @@ func TestSupervisedReplacement(t *testing.T) {
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
-			j, e := readJournal(workdir(target))
+			j, e := readJournal(workdir(target, updatesource.Master))
 			if e != nil || len(j.History) != 1 || j.History[0].Phase != phase {
 				t.Fatalf("outcome: %v %+v", e, j)
 			}
@@ -50,7 +52,7 @@ func TestSupervisedReplacement(t *testing.T) {
 				if j.Backup == nil || j.Backup.Hash != fileDigest(old) || got == fileDigest(old) {
 					t.Fatal("missing backup or new program")
 				}
-				if _, e := j.Backup.read(workdir(target)); e != nil {
+				if _, e := j.Backup.read(workdir(target, updatesource.Master)); e != nil {
 					t.Fatal(e)
 				}
 			}
@@ -60,9 +62,9 @@ func TestSupervisedReplacement(t *testing.T) {
 
 func trialProcess(t *testing.T) {
 	path, _ := os.Executable()
-	dir := workdir(path)
+	dir := workdir(path, updatesource.Master)
 	if os.Getenv(workerEnv) == "" {
-		if e := supervise(context.Background(), path); e != nil {
+		if e := supervise(context.Background(), path, dir); e != nil {
 			t.Fatal(e)
 		}
 		return

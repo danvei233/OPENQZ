@@ -17,12 +17,39 @@ import (
 
 const ServiceName = "openqz-host-controller"
 const pipeName = `\\.\pipe\OpenQZ-HyperV-Panel-v1`
+const workerPipeName = pipeName + "-worker"
 
-func Serve(panel http.Handler, log func(error)) func() {
-	ln, err := winio.ListenPipe(pipeName, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;SY)(A;;GA;;;BA)"})
+var adminPipe = &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;SY)(A;;GA;;;BA)"}
+
+// The desktop authenticates the public pipe against the Windows service PID.
+// Keep that pipe on the supervisor and authenticate each new worker connection.
+func ForwardWorker(pid func() uint32, log func(error)) (func(), error) {
+	return forwardWorker(pipeName, workerPipeName, adminPipe, pid, log)
+}
+
+func forwardWorker(front, worker string, cfg *winio.PipeConfig, pid func() uint32, log func(error)) (func(), error) {
+	transport := transportFor(worker, func() (uint32, error) { return pid(), nil })
+	closePipe, err := serve(front, cfg, Proxy(transport), log)
 	if err != nil {
-		log(err)
-		return func() {}
+		return nil, err
+	}
+	return func() {
+		closePipe()
+		transport.CloseIdleConnections()
+	}, nil
+}
+
+func Serve(panel http.Handler, log func(error), worker bool) (func(), error) {
+	if worker {
+		return serve(workerPipeName, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;SY)"}, panel, log)
+	}
+	return serve(pipeName, adminPipe, panel, log)
+}
+
+func serve(name string, cfg *winio.PipeConfig, panel http.Handler, log func(error)) (func(), error) {
+	ln, err := winio.ListenPipe(name, cfg)
+	if err != nil {
+		return nil, err
 	}
 	server := &http.Server{Handler: panel, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	go func() {
@@ -30,7 +57,7 @@ func Serve(panel http.Handler, log func(error)) func() {
 			log(err)
 		}
 	}()
-	return func() { _ = server.Close() }
+	return func() { _ = server.Close() }, nil
 }
 
 func Status() (svc.Status, error) {

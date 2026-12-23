@@ -62,6 +62,12 @@ func (s *Service) Execute(ctx context.Context, action string, f url.Values) (any
 	if operations[action] == "" {
 		return s.execute(ctx, action, f)
 	}
+	if action == "create_host" {
+		// Normalize before hashing so a retry can use either spelling.
+		if err := normalizeCreateQuotas(f); err != nil {
+			return nil, err
+		}
+	}
 	key, err := requestKey(f)
 	if err != nil {
 		return nil, err

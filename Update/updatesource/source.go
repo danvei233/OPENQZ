@@ -1,12 +1,12 @@
-// Package updatesource discovers signed OpenQZ master updates on the public mirrors.
+// Package updatesource discovers signed OpenQZ releases on the public mirrors.
 package updatesource
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +14,26 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/creativeprojects/go-selfupdate"
 )
+
+// Product is chosen by the executable, never by an API caller or mirror.
+type Product uint8
+
+const (
+	Master Product = iota
+	Controller
+)
+
+func (p Product) Asset() string {
+	switch {
+	case p == Master:
+		return "OpenQZ-Master-" + runtime.GOOS + "-" + runtime.GOARCH + ".gz"
+	case p == Controller && runtime.GOOS == "windows":
+		return "OpenQZ-Controller-HyperV-windows-" + runtime.GOARCH + ".gz"
+	case p == Controller && runtime.GOOS == "linux":
+		return "OpenQZ-Controller-PVE-linux-" + runtime.GOARCH + ".gz"
+	}
+	return ""
+}
 
 type Release struct {
 	Tag         string   `json:"tag"`
@@ -77,8 +97,9 @@ var mirrors = []mirror{
 
 type source struct {
 	mirror
-	client *http.Client
-	beta   bool
+	product Product
+	client  *http.Client
+	beta    bool
 }
 
 type candidate struct {
@@ -88,18 +109,21 @@ type candidate struct {
 
 // Check returns a nil release without error if a reachable source has no
 // eligible build. Statuses and download order are independent of response time.
-func Check(ctx context.Context, name, channel string) (*Release, []Status, error) {
-	return check(ctx, name, channel, http.DefaultTransport)
+func (p Product) Check(ctx context.Context, name, channel string) (*Release, []Status, error) {
+	return p.check(ctx, name, channel, http.DefaultTransport)
 }
 
-func check(ctx context.Context, name, channel string, transport http.RoundTripper) (*Release, []Status, error) {
+func (p Product) check(ctx context.Context, name, channel string, transport http.RoundTripper) (*Release, []Status, error) {
+	if p.Asset() == "" {
+		return nil, nil, errors.New("当前平台没有适用的更新包")
+	}
 	if channel != "" && channel != "release" && channel != "beta" {
 		return nil, nil, errors.New("未知的更新通道")
 	}
 	var candidates []candidate
 	for _, m := range mirrors {
 		if name == "" || name == "auto" || name == m.name {
-			candidates = append(candidates, candidate{source: source{m, m.client(transport), channel == "beta"}})
+			candidates = append(candidates, candidate{source: source{m, p, m.client(transport), channel == "beta"}})
 		}
 	}
 	if len(candidates) == 0 {
@@ -166,7 +190,7 @@ func (s source) latest(ctx context.Context) (*selfupdate.Release, error) {
 	if err != nil || !found {
 		return nil, err
 	}
-	if release.AssetName != fmt.Sprintf("OpenQZ-Master-%s-%s.gz", release.OS, release.Arch) {
+	if release.AssetName != s.product.Asset() {
 		return nil, errors.New("更新包平台不匹配")
 	}
 	return release, nil

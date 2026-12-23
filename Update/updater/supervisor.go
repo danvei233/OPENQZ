@@ -9,32 +9,48 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/flock"
+	"openqz/update/updatesource"
 )
 
 const workerEnv = "OPENQZ_SUPERVISED_WORKER"
 const RestartCode = 42
 
+var workerPID atomic.Uint32
+
+// WorkerPID lets the Windows service authenticate its child on the admin pipe.
+func WorkerPID() uint32 { return workerPID.Load() }
+func IsWorker() bool    { return os.Getenv(workerEnv) != "" }
+
 // The original process stays registered with systemd/SCM/NSSM; the HTTP
 // worker can be replaced without asking a shell or a service manager for privileges.
 func Supervise(version string) (bool, error) {
-	if os.Getenv(workerEnv) != "" || !isRelease(version) || containerized() {
+	return superviseRelease(version, updatesource.Master, runService)
+}
+
+// The controller already owns SCM registration and receives stop via ctx.
+func SuperviseController(ctx context.Context, version string) (bool, error) {
+	return superviseRelease(version, updatesource.Controller, func(run func(context.Context) error) error { return run(ctx) })
+}
+
+func superviseRelease(version string, product updatesource.Product, serviceLoop func(func(context.Context) error) error) (bool, error) {
+	if IsWorker() || !isRelease(version) || containerized() {
 		return false, nil
 	}
 	path, e := os.Executable()
 	if e != nil {
 		return true, e
 	}
-	return true, runService(func(ctx context.Context) error { return supervise(ctx, path) })
+	return true, serviceLoop(func(ctx context.Context) error { return supervise(ctx, path, workdir(path, product)) })
 }
 
-func supervise(ctx context.Context, exe string) error {
-	dir := workdir(exe)
+func supervise(ctx context.Context, exe, dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		log.Print("更新目录不可写，已关闭在线安装")
-		return runChild(ctx, exe, "readonly", nil)
+		return runChild(ctx, exe, dir, "readonly", nil)
 	}
 	st, e := os.Lstat(dir)
 	if e != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 && enforcePermissions {
@@ -43,10 +59,10 @@ func supervise(ctx context.Context, exe string) error {
 	lock := flock.New(filepath.Join(dir, "lock"))
 	ok, e := lock.TryLock()
 	if e != nil {
-		return runChild(ctx, exe, "readonly", nil)
+		return runChild(ctx, exe, dir, "readonly", nil)
 	}
 	if !ok {
-		return errors.New("已有主控进程使用此更新目录")
+		return errors.New("已有进程使用此更新目录")
 	}
 	defer lock.Unlock()
 	j, e := readJournal(dir)
@@ -75,7 +91,7 @@ func supervise(ctx context.Context, exe string) error {
 	}
 	var trial *journal
 	for ctx.Err() == nil {
-		e = runChild(ctx, exe, id(), trial)
+		e = runChild(ctx, exe, dir, id(), trial)
 		if trial != nil && trial.Active != nil {
 			// The candidate failed to start, exited early, or timed out.
 			if err := restoreBinary(exe, filepath.Join(dir, j.Original.ID), j.Original.Hash); err != nil {
@@ -154,7 +170,7 @@ func complete(dir string, j *journal, phase, reason string) error {
 	return nil
 }
 
-func runChild(ctx context.Context, exe, nonce string, j *journal) error {
+func runChild(ctx context.Context, exe, dir, nonce string, j *journal) error {
 	cmd := exec.Command(exe, os.Args[1:]...)
 	cmd.Env = append(os.Environ(), workerEnv+"="+nonce)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -166,8 +182,13 @@ func runChild(ctx context.Context, exe, nonce string, j *journal) error {
 	if e = cmd.Start(); e != nil {
 		return e
 	}
+	workerPID.Store(uint32(cmd.Process.Pid))
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		workerPID.Store(0)
+		done <- err
+	}()
 	stop := func() {
 		pipe.Close()
 		select {
@@ -178,7 +199,6 @@ func runChild(ctx context.Context, exe, nonce string, j *journal) error {
 		}
 	}
 	if j != nil {
-		dir := workdir(exe)
 		ready := filepath.Join(dir, "ready")
 		defer os.Remove(ready)
 		deadline := time.NewTimer(90 * time.Second)
@@ -195,7 +215,7 @@ func runChild(ctx context.Context, exe, nonce string, j *journal) error {
 				return nil
 			case <-deadline.C:
 				stop()
-				return errors.New("90 秒内未通过主控健康检查")
+				return errors.New("90 秒内未通过服务健康检查")
 			case <-tick.C:
 				b, _ := os.ReadFile(ready)
 				if string(b) != nonce+" "+j.Candidate.Version {

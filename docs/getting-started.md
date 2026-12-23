@@ -22,7 +22,7 @@
 
 ## 2. 启动主控
 
-国内也可从 [CNB Releases](https://cnb.cool/XiaoheiCloud/openqz/-/releases) 下载同一套附件。**首次安装选 `.tar.gz` 或 `.zip`，单独的 `.gz` 是在线更新包。** 主控已经内嵌前端，后续升级见 [主控更新与回滚](system-update.md)。
+国内也可从 [CNB Releases](https://cnb.cool/XiaoheiCloud/openqz/-/releases) 下载同一套附件。**首次安装主控选 `.tar.gz` 或 `.zip`，PVE 选 `.tar.gz`，Hyper-V 选 `.msi`。单独的 `.gz` 是在线更新包。** 后续升级见 [主控与被控更新、回滚](system-update.md)。
 
 ### 临时体验
 

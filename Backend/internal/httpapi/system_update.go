@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"openqz/internal/updater"
+	"openqz/update/updater"
 )
 
 // Routes inherit admin authentication, RBAC and mutation auditing. The latter

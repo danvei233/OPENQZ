@@ -24,7 +24,7 @@ func panelReadTTL(req panelRequest) time.Duration {
 		case strings.HasPrefix(req.Path, "/plugin-ui/"),
 			strings.HasPrefix(req.Path, "/assets/"),
 			strings.HasPrefix(req.Path, "/integrations/ikuai/static/"),
-			req.Path == "/ice.svg", req.Path == "/", req.Path == "/index.html":
+			req.Path == "/ice.svg":
 			return 10 * time.Minute
 		case req.Path == "/api/v1/plugins", req.Path == "/api/v1/status":
 			return 5 * time.Second

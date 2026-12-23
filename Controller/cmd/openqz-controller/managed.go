@@ -27,6 +27,7 @@ import (
 	"openqz/controller/panelweb"
 	host "openqz/controller/sdk/host/v1"
 	hostwire "openqz/host-protocol"
+	"openqz/update/updater"
 )
 
 type managedProgram struct {
@@ -76,8 +77,8 @@ func (p *managedProgram) Stop(service.Service) error {
 	select {
 	case <-done:
 		return nil
-	case <-time.After(10 * time.Second):
-		return errors.New("host controller service did not stop within 10 seconds")
+	case <-time.After(30 * time.Second):
+		return errors.New("host controller service did not stop within 30 seconds")
 	}
 }
 
@@ -178,9 +179,9 @@ func runManaged(ctx context.Context, args []string, out, stderr io.Writer) error
 		_, err = hyperv.LoadConfig(cfg)
 		return err
 	}
-	run := func(ctx context.Context, log func(error)) error {
+	runPlatform := func(ctx context.Context, log func(error), restart chan<- struct{}) error {
 		if *platform == "pve" {
-			return runPVE(ctx, dir, cfg, *guestConfig, log)
+			return runPVE(ctx, dir, cfg, *guestConfig, log, restart)
 		}
 		lock, err := hyperv.ExclusiveRunner(dir)
 		if err != nil {
@@ -219,9 +220,15 @@ func runManaged(ctx context.Context, args []string, out, stderr io.Writer) error
 			if err := hypervpanel.RegisterManaged(manager, s, cfg, filepath.Join(dir, "ikuai-settings.json"), filepath.Join(dir, "ikuai-password")); err != nil {
 				return err
 			}
-			panelServer := (&panel.Server{RouterUI: http.HandlerFunc(s.RouterUI), Manager: manager, Gate: panel.NewGate("", ""), Shutdown: func() {}}).TrustedEngine(panelweb.Assets())
+			updates := startControllerUpdates(ctx, identity, store, restart, log)
+			panelServer := (&panel.Server{RouterUI: http.HandlerFunc(s.RouterUI), Manager: manager, Gate: panel.NewGate("", ""), Shutdown: func() {},
+				Updater: updates, HostID: identity.HostID}).TrustedEngine(panelweb.Assets())
 			if action == "service" {
-				defer hostpipe.Serve(panelServer, log)()
+				closePipe, err := hostpipe.Serve(panelServer, log, updater.IsWorker())
+				if err != nil {
+					return err
+				}
+				defer closePipe()
 			}
 			panelBridge := &panel.Bridge{}
 			consoleTunnels := hostcontrol.NewConsoleTunnels()
@@ -247,7 +254,7 @@ func runManaged(ctx context.Context, args []string, out, stderr io.Writer) error
 			warmCtx, stopWarm := context.WithCancel(ctx)
 			defer stopWarm()
 			go s.WarmPanel(warmCtx)
-			return client.Run(ctx, identity, func(ctx context.Context) hostwire.Sample { return collectHyperV(ctx, s) }, func(e error) { fmt.Fprintln(diagnostics, e) }, dispatcher)
+			return client.Run(ctx, identity, managedCollector(s, updates, panelServer, log), func(e error) { fmt.Fprintln(diagnostics, e) }, dispatcher)
 		})
 		if action == "service" && errors.Is(err, hostcontrol.ErrRevoked) {
 			// Keep the guest keys, ledgers and VMs. Never clear a replacement
@@ -258,7 +265,20 @@ func runManaged(ctx context.Context, args []string, out, stderr io.Writer) error
 		}
 		return err
 	}
-	if action == "run" {
+	run := func(ctx context.Context, log func(error)) error {
+		if !updater.IsWorker() {
+			if handled, err := superviseController(ctx, action == "service", log); handled {
+				return err
+			}
+		}
+		restart := make(chan struct{})
+		return runUpdateWorker(ctx, updater.ParentStopped(), restart, func(life context.Context) error {
+			return runPlatform(life, log, restart)
+		})
+	}
+	// Only the supervisor registers with SCM. A worker inherits the same
+	// command line, including "service", and runs the platform directly.
+	if action == "run" || action == "service" && updater.IsWorker() {
 		if err := check(); err != nil {
 			return err
 		}

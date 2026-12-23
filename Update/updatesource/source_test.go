@@ -65,7 +65,7 @@ func TestChannelAndPlatform(t *testing.T) {
 		return response(200, data)
 	})
 	for channel, tag := range map[string]string{"": "v1.0.10", "release": "v1.0.10", "beta": "v1.1.0-beta.10"} {
-		got, status, err := check(t.Context(), "cnb", channel, tr)
+		got, status, err := Master.check(t.Context(), "cnb", channel, tr)
 		if err != nil || got == nil || got.Tag != tag || got.Size != 4 || len(status) != 1 || got.PublishedAt != "2026-12-01T09:00:00Z" || got.Notes != "test notes" {
 			t.Fatalf("%s: %+v, %+v, err %v", channel, got, status, err)
 		}
@@ -89,7 +89,7 @@ func TestNewestTagAcrossSources(t *testing.T) {
 			}
 			return response(200, "["+listing(tag)+"]")
 		})
-		got, _, err := check(t.Context(), "auto", "beta", tr)
+		got, _, err := Master.check(t.Context(), "auto", "beta", tr)
 		if err != nil || got == nil || got.Tag != "v1.2.3" || !slices.Equal(got.Sources, tc.want) {
 			t.Errorf("sources for %+v: %+v, %v", tc, got, err)
 		}
@@ -111,11 +111,11 @@ func TestBlockedRedirectAndSourcePin(t *testing.T) {
 				return response(500, "")
 			}
 		})
-		got, status, err := check(t.Context(), "auto", "release", tr)
+		got, status, err := Master.check(t.Context(), "auto", "release", tr)
 		if err != nil || got == nil || got.Tag != "V1.2.3" || len(status) != 2 || status[0].Error == "" || status[1].Error != "" {
 			t.Errorf("unexpected fallback %+v, %+v, %v", got, status, err)
 		}
-		if _, status, err := check(t.Context(), "cnb", "release", tr); err == nil || len(status) != 1 {
+		if _, status, err := Master.check(t.Context(), "cnb", "release", tr); err == nil || len(status) != 1 {
 			t.Errorf("source pin ignored: %v, %v", status, err)
 		}
 	}
@@ -152,7 +152,7 @@ func TestDownloadRetriesWithMatchingBundle(t *testing.T) {
 		t.Errorf("unexpected download %s", req.URL)
 		return response(404, "")
 	})
-	release, _, err := check(t.Context(), "auto", "release", tr)
+	release, _, err := Master.check(t.Context(), "auto", "release", tr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestDownloadRejectsBadLengths(t *testing.T) {
 			}
 			return response(200, body)
 		})
-		r, _, err := check(t.Context(), "github", "release", tr)
+		r, _, err := Master.check(t.Context(), "github", "release", tr)
 		if err != nil {
 			t.Fatal(err)
 		}

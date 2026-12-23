@@ -17,7 +17,7 @@ import (
 	"openqz/internal/lightboat"
 	"openqz/internal/master"
 	"openqz/internal/qz"
-	"openqz/internal/updater"
+	"openqz/update/updater"
 )
 
 type Config struct {

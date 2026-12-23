@@ -15,7 +15,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"openqz/controller/internal/bootstrap"
+	"openqz/update/updater"
 )
+
+var version = "dev"
 
 // This process owns exactly one runtime. Capture standard library, slog and
 // Gin diagnostics alongside the runtime's own bounded journals.
@@ -35,12 +38,19 @@ func main() {
 	gin.DefaultWriter = os.Stderr
 	gin.DefaultErrorWriter = os.Stderr
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		if errors.Is(err, errRestart) {
+			os.Exit(updater.RestartCode)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 1 && args[0] == "--version" {
+		_, err := fmt.Fprintln(stdout, version)
+		return err
+	}
 	flags := flag.NewFlagSet("openqz-controller", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	home := flags.String("home", "", "isolated controller runtime directory")

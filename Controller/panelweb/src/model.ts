@@ -9,11 +9,11 @@ export type ConfigField = {
   options?:{value:string;label:string}[];
 };
 export type PluginTab="overview"|"web"|"routes"|"functions"|"dependencies"|"config"|"pages"|"stop";
-export type TopPage="plugins"|"logs"|"routes"|"functions"|"contracts";
+export type TopPage="plugins"|"logs"|"routes"|"functions"|"contracts"|"system-update";
 export type WebPage={id?:string; title?:string; default?:boolean; calls?:string[]};
 export type SidebarEntry={page:string;label?:string};
 export type Destination={page:TopPage; pkg?:string; tab?:PluginTab; webPage?:string; contract?:string};
-const pages:TopPage[]=["plugins","logs","routes","functions","contracts"];
+const pages:TopPage[]=["plugins","logs","routes","functions","contracts","system-update"];
 const tabs:PluginTab[]=["overview","web","routes","functions","dependencies","config","pages","stop"];
 export function currentPage():Destination {
   const [page,pkg,tab,webPage]=location.hash.slice(2).split("/");

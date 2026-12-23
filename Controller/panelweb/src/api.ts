@@ -16,7 +16,7 @@ const reads = new Map<string, {until:number; value:Promise<unknown>}>();
 export function clearReadCache() { reads.clear(); }
 
 export function request<T>(path: string, method = "GET", data?: unknown): Promise<T> {
-  const ttl = method === "GET" && path !== "/api/v1/logs" ? 3000 : 0;
+  const ttl = method === "GET" && path !== "/api/v1/logs" && path !== "/api/v1/system-update" ? 3000 : 0;
   const key = path;
   if (!ttl) {
     if (method !== "GET") clearReadCache();

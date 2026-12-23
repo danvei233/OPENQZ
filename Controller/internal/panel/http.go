@@ -11,6 +11,7 @@ import (
 	"openqz/controller/internal/domain/plugin"
 	rt "openqz/controller/internal/runtime"
 	"openqz/domain"
+	"openqz/update/updater"
 	"runtime"
 	"strings"
 )
@@ -21,6 +22,8 @@ func NewGate(_, origin string) *Gate { return &Gate{origin: origin} }
 
 type Server struct {
 	Manager  *rt.Manager
+	Updater  *updater.Manager
+	HostID   int64
 	Gate     *Gate
 	Debug    bool
 	RouterUI http.Handler
@@ -77,6 +80,12 @@ func (s *Server) TrustedEngine(assets fs.FS) *gin.Engine {
 	fileServer := http.FileServer(http.FS(assets))
 	g.NoRoute(func(c *gin.Context) { fileServer.ServeHTTP(c.Writer, c.Request) })
 	api := g.Group("/api/v1")
+	api.GET("/system-update", s.systemUpdate)
+	api.POST("/system-update/check", s.systemUpdate)
+	api.POST("/system-update/enroll", s.systemUpdate)
+	api.PUT("/system-update/settings", s.systemUpdate)
+	api.POST("/system-update/install", s.systemUpdate)
+	api.POST("/system-update/rollback", s.systemUpdate)
 
 	m := s.Manager
 	s.presentationAPI(api, true)

@@ -440,6 +440,24 @@ func (s *Service) reinstall(ctx context.Context, i master.Instance, f url.Values
 	img := matches[0].image
 	return task(s.core.Act(ctx, admin, i.ID, master.Operation{Action: "reinstall", OS: img.FileName, OSType: img.OSType, Password: f.Get("password")}))
 }
+
+// Accept quota names from the line/product catalog as well as the original
+// create_host fields. Absence inherits the line; zero is an explicit limit.
+func normalizeCreateQuotas(f url.Values) error {
+	for _, pair := range [][2]string{{"snapshot", "snapshot_num"}, {"backups", "backup_num"}, {"port_num", "nat_port_num"}} {
+		name, alias := pair[0], pair[1]
+		if !f.Has(alias) {
+			continue
+		}
+		if f.Has(name) && f.Get(name) != f.Get(alias) {
+			return invalid(name + " 与 " + alias + " 的额度不一致")
+		}
+		f.Set(name, f.Get(alias))
+		f.Del(alias)
+	}
+	return nil
+}
+
 func (s *Service) create(ctx context.Context, f url.Values) (any, error) {
 	if !master.ValidBusinessID(f.Get("line_id")) || f.Get("os") == "" || !f.Has("cpu") || !f.Has("memory") {
 		return nil, invalid("开通需要 line_id、os、cpu、memory")

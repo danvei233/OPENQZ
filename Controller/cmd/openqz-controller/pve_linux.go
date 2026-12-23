@@ -29,7 +29,7 @@ import (
 )
 
 func checkPVE(path string) error { _, err := pve.Load(path); return err }
-func runPVE(parent context.Context, dir, cfg, guestPath string, log func(error)) error {
+func runPVE(parent context.Context, dir, cfg, guestPath string, log func(error), restart chan<- struct{}) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	lock, err := os.OpenFile(filepath.Join(dir, "pve.lock"), os.O_RDWR|os.O_CREATE, 0600)
@@ -148,7 +148,8 @@ func runPVE(parent context.Context, dir, cfg, guestPath string, log func(error))
 	if err = hypervpanel.RegisterPVE(manager, s, cfg, dir); err != nil {
 		return err
 	}
-	panelServer := &panel.Server{Manager: manager, Gate: panel.NewGate("", ""), Shutdown: func() {}}
+	updates := startControllerUpdates(ctx, id, store, restart, log)
+	panelServer := &panel.Server{Manager: manager, Gate: panel.NewGate("", ""), Shutdown: func() {}, Updater: updates, HostID: id.HostID}
 	panelServer.RouterUI = http.HandlerFunc(s.RouterUI)
 	panelServer.PVEUI = pve.NewWebProxy()
 	server := panelServer.TrustedEngine(panelweb.Assets())
@@ -167,7 +168,7 @@ func runPVE(parent context.Context, dir, cfg, guestPath string, log func(error))
 	defer cancel()
 	go s.WarmPanel(ctx)
 	go s.RunFailover(ctx, log)
-	err = client.Run(ctx, id, func(ctx context.Context) hostwire.Sample { return collectHyperV(ctx, s) }, log, dispatcher)
+	err = client.Run(ctx, id, managedCollector(s, updates, server, log), log, dispatcher)
 	if ctx.Err() != nil && parent.Err() == nil {
 		return domain.ErrPVEGuest
 	}

@@ -10,6 +10,16 @@ import (
 	hostv1 "openqz/controller/sdk/host/v1"
 )
 
+func TestVersionDoesNotRequireRuntime(t *testing.T) {
+	var out, stderr bytes.Buffer
+	original := version
+	defer func() { version = original }()
+	version = "v1.2.3-beta.4"
+	if err := run([]string{"--version"}, &out, &stderr); err != nil || out.String() != "v1.2.3-beta.4\n" {
+		t.Fatalf("version: stdout=%q stderr=%q err=%v", &out, &stderr, err)
+	}
+}
+
 func TestStatusDiscoversBuiltInContractsFromCleanHome(t *testing.T) {
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer

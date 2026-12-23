@@ -54,6 +54,32 @@ func (h *simulatedHost) Unbind(context.Context, bool) error {
 }
 func (h *simulatedHost) Uninstall() error { return nil }
 
+func (h *simulatedHost) PanelIndex(context.Context) ([]byte, error) {
+	return []byte(`<html><head><script src="./assets/new.js"></script></head></html>`), nil
+}
+
+func TestDesktopReloadUsesUpdatedServiceAssets(t *testing.T) {
+	h := &simulatedHost{status: Binding{HostID: 7, Running: true, Ready: true}}
+	app := New(t.Context(), h, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/assets/new.js" {
+			w.Write([]byte("updated application"))
+		} else {
+			http.NotFound(w, r)
+		}
+	}))
+	page := call(app, "GET", "/", "", "").Body.String()
+	if !strings.Contains(page, `name="openqz-desktop"`) || !strings.Contains(page, `src="/panel/assets/new.js"`) {
+		t.Fatal("did not get the upgraded desktop panel from the controller")
+	}
+	if js := call(app, "GET", "/panel/assets/new.js", "", "").Body.String(); js != "updated application" {
+		t.Fatal("updated panel bundle is unavailable")
+	}
+	h.Unbind(t.Context(), false)
+	if strings.Contains(call(app, "GET", "/", "", "").Body.String(), "new.js") {
+		t.Fatal("pairing screen must not depend on the controller service")
+	}
+}
+
 func call(handler http.Handler, method, url, origin, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "http://wails.localhost"+url, strings.NewReader(body))
 	r.Header.Set("Origin", origin)

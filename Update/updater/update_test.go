@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pquerna/otp/totp"
+	"openqz/update/updatesource"
 )
 
 func TestSignedPayloadAndReplacement(t *testing.T) {
@@ -25,9 +26,9 @@ func TestSignedPayloadAndReplacement(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "download")
 	os.WriteFile(path, buf.Bytes(), 0600)
-	sums := []byte(fmt.Sprintf("# OpenQZ v2.0.0\n# update-schema: 1\n%x  %s\n", sha256.Sum256(buf.Bytes()), assetName()))
+	sums := []byte(fmt.Sprintf("# OpenQZ v2.0.0\n# update-schema: 1\n%x  %s\n", sha256.Sum256(buf.Bytes()), updatesource.Master.Asset()))
 	sig := ed25519.Sign(priv, sums)
-	if _, e := verifyPackage(pub, "v2.0.0", path, sums, sig); e != nil {
+	if _, e := verifyPackage(updatesource.Master, pub, "v2.0.0", path, sums, sig); e != nil {
 		t.Fatal(e)
 	}
 	for _, bad := range []struct {
@@ -36,20 +37,20 @@ func TestSignedPayloadAndReplacement(t *testing.T) {
 	}{
 		{"v1.0.0", sums, sig}, {"v2.0.0", sums, nil}, {"v2.0.0", append(sums, '!'), sig},
 	} {
-		if _, e := verifyPackage(pub, bad.tag, path, bad.sums, bad.sig); e == nil {
+		if _, e := verifyPackage(updatesource.Master, pub, bad.tag, path, bad.sums, bad.sig); e == nil {
 			t.Fatal("invalid signature/tag accepted")
 		}
 	}
-	for _, replace := range [][2]string{{"schema: 1", "schema: 2"}, {assetName(), "../" + assetName()}} {
+	for _, replace := range [][2]string{{"schema: 1", "schema: 2"}, {updatesource.Master.Asset(), "../" + updatesource.Master.Asset()}} {
 		other := bytes.ReplaceAll(sums, []byte(replace[0]), []byte(replace[1]))
-		if _, e := verifyPackage(pub, "v2.0.0", path, other, ed25519.Sign(priv, other)); e == nil {
+		if _, e := verifyPackage(updatesource.Master, pub, "v2.0.0", path, other, ed25519.Sign(priv, other)); e == nil {
 			t.Fatal("unsafe package accepted")
 		}
 	}
 	exe := filepath.Join(root, "program")
 	old := []byte("original binary")
 	os.WriteFile(exe, old, 0755)
-	input, e := verifyPackage(pub, "v2.0.0", path, sums, sig)
+	input, e := verifyPackage(updatesource.Master, pub, "v2.0.0", path, sums, sig)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -69,7 +70,7 @@ func TestSignedPayloadAndReplacement(t *testing.T) {
 		t.Fatal("failed restore")
 	}
 	os.WriteFile(path, []byte("bad"), 0600)
-	if _, e = verifyPackage(pub, "v2.0.0", path, sums, sig); e == nil {
+	if _, e = verifyPackage(updatesource.Master, pub, "v2.0.0", path, sums, sig); e == nil {
 		t.Fatal("tamper accepted")
 	}
 }

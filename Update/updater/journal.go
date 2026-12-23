@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"openqz/update/updatesource"
 )
 
 type Task struct {
@@ -30,9 +32,16 @@ type journal struct {
 	History                     []Task
 }
 
-func id() string                { var v [16]byte; rand.Read(v[:]); return hex.EncodeToString(v[:]) }
-func now() string               { return time.Now().UTC().Format(time.RFC3339) }
-func workdir(exe string) string { return filepath.Join(filepath.Dir(exe), ".openqz-update") }
+func id() string  { var v [16]byte; rand.Read(v[:]); return hex.EncodeToString(v[:]) }
+func now() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// Keep rollback binaries and locks separate even if both services share a folder.
+func workdir(exe string, product updatesource.Product) string {
+	if product == updatesource.Controller {
+		return filepath.Join(filepath.Dir(exe), ".openqz-controller-update")
+	}
+	return filepath.Join(filepath.Dir(exe), ".openqz-update")
+}
 func (r fileRef) valid() bool {
 	_, e := hex.DecodeString(r.ID)
 	return e == nil && len(r.ID) == 32 && len(r.Hash) == 64 && isRelease(r.Version)

@@ -24,7 +24,7 @@ import (
 	"openqz/internal/master"
 	"openqz/internal/qz"
 	"openqz/internal/store"
-	"openqz/internal/updater"
+	"openqz/update/updater"
 )
 
 var version = "dev"

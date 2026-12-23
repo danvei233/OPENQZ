@@ -14,6 +14,8 @@ import { Inventory } from "./Inventory";
 import { currentPage,pageURL,type Destination,type PluginTab } from "./model";
 import { Inspector } from "./Inspector";
 import { FederatedPage } from "./FederatedPage";
+import { SystemUpdate } from "./SystemUpdate";
+import { useSystemUpdate } from "./useSystemUpdate";
 import "./style.css";
 import "./plugin.css";
 import "./motion.css";
@@ -77,6 +79,9 @@ function Dashboard({localActions}:{localActions?:ReactNode}) {
     move(next);
   }
   const {page,pkg,tab,webPage,contract}=destination;
+  const updates=useSystemUpdate(!!host, page==="system-update");
+  const updateLabel=updates.running ? (updates.status?.task?.action==="rollback"?"回滚中":"更新中")
+    : updates.status?.available ? updates.status.latest?.tag : undefined;
   const active=plugins.find(p=>p.package===pkg);
   const isPluginScreen=tab==="web";
   const declared=active?pluginPages(active):[];
@@ -90,11 +95,14 @@ function Dashboard({localActions}:{localActions?:ReactNode}) {
     show({page:"plugins",pkg,tab:tab??(defaultPage?"web":"overview"),webPage:webPage??defaultPage?.id});
   }
   async function reload(){setRefreshing(true);try{if(page==="plugins")await api("rescan","POST",{});await refresh();setRevision(n=>n+1);setError("");}catch(e){setError(errText(e));}finally{setRefreshing(false);}}
-  return <Shell page={page} go={go} host={host} connection={connection} localActions={localActions} counts={{plugins:plugins.length}} activePlugin={active} activeWebPage={shownPage?.id}
+  return <Shell page={page} go={go} host={host} connection={connection} localActions={localActions} updateLabel={updateLabel} counts={{plugins:plugins.length}} activePlugin={active} activeWebPage={shownPage?.id}
     pluginScreen={isPluginScreen?(shownPage?.title||"插件页面"):undefined} managePlugin={isPluginScreen&&active&&declared.some(page=>page.id==="settings")?()=>open(active.package,"web","settings"):undefined}
     shortcuts={pageShortcuts(plugins)} openShortcut={({plugin,page})=>open(plugin.package,"web",page.id)}
-    action={<Button size="default" variant={page==="plugins"?"default":"outline"} disabled={!host||refreshing} onClick={()=>void reload()}><RefreshCw size={14} className={refreshing?"spin":""}/>{page==="plugins"?"扫描插件":"刷新"}</Button>}>
+    action={page==="system-update" ?
+      <Button variant="outline" disabled={!host||!!updates.pending} onClick={()=>void updates.refresh()}><RefreshCw className={updates.pending==="read"?"spin":""}/>刷新</Button> :
+      <Button size="default" variant={page==="plugins"?"default":"outline"} disabled={!host||refreshing} onClick={()=>void reload()}><RefreshCw size={14} className={refreshing?"spin":""}/>{page==="plugins"?"扫描插件":"刷新"}</Button>}>
     {error&&<div className="banner" role="alert"><CircleAlert size={17}/><span>{error}</span><button onClick={()=>setAttempt(n=>n+1)}>重新连接</button></div>}
+    {page==="system-update"&&host&&<SystemUpdate updates={updates}/>}
     {page==="logs"&&<div className="dashboard motion-panel"><Logs logs={logs} connection={connection}/><Overview host={host} plugins={plugins} open={open} showPlugins={()=>go("plugins")}/></div>}
     <div className="motion-panel" hidden={page!=="plugins"||!!pkg}><Inventory plugins={plugins} loaded={!!host} refresh={refresh} open={open}/></div>
     {page==="plugins"&&pkg&&(active?(isPluginScreen?

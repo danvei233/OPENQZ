@@ -13,7 +13,7 @@ import (
 	"openqz/internal/httpapi"
 	"openqz/internal/master"
 	"openqz/internal/store"
-	"openqz/internal/updater"
+	"openqz/update/updater"
 )
 
 func TestSystemUpdateStepUpAndAudit(t *testing.T) {

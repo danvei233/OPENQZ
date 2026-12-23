@@ -1,4 +1,4 @@
-"""Build one host-controller release from the checked-out tree."""
+"""Build a controller installer and its matching single-executable update."""
 
 import argparse
 import gzip
@@ -17,16 +17,25 @@ WIX = "4.0.6"
 
 
 def version(value):
-    value = value.removeprefix("v")
-    if not re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,5}", value, re.ASCII):
-        raise argparse.ArgumentTypeError("expected X.Y.Z or vX.Y.Z")
-    parts = list(map(int, value.split(".")))
+    if value == "dev":
+        return value
+    # Continue accepting bare numeric versions from local packaging scripts.
+    if not value.startswith(("v", "V")):
+        value = "v" + value
+    number = r"(?:0|[1-9][0-9]*)"
+    if not re.fullmatch(rf"[vV]{number}\.{number}\.{number}(?:-beta\.{number})?", value):
+        raise argparse.ArgumentTypeError("expected vX.Y.Z, vX.Y.Z-beta.N or dev")
+    parts = list(map(int, msi_version(value).split(".")))
     if any(n > limit for n, limit in zip(parts, (255, 255, 65535))):
         raise argparse.ArgumentTypeError("MSI version exceeds 255.255.65535")
-    return ".".join(map(str, parts))
+    return value
 
 
-def build_payload(work, windows):
+def msi_version(release):
+    return "0.0.1" if release == "dev" else release[1:].split("-", 1)[0]
+
+
+def build_payload(work, windows, release):
     shutil.copyfile(CONTROLLER.parent / "LICENSE", work / "LICENSE")
     panel = CONTROLLER / "panelweb"
     npm = "npm.cmd" if os.name == "nt" else "npm"
@@ -38,7 +47,10 @@ def build_payload(work, windows):
     for name, package in (("openqz-controller", "./cmd/openqz-controller"),
                           ("openqz-pki", "./tools/guest-images/pki")):
         binary = work / (name + (".exe" if windows else ""))
-        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
+        flags = "-s -w"
+        if name == "openqz-controller":
+            flags += f" -X main.version={release}"
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", f"-ldflags={flags}",
                         "-o", binary, package], cwd=CONTROLLER, env=env, check=True)
     if windows:
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-tags=production",
@@ -74,30 +86,42 @@ def build_msi(work, output, release):
     tools = work / "tools"
     subprocess.run(["dotnet", "tool", "install", "wix", "--tool-path", tools, "--version", WIX],
                    check=True)
-    subprocess.run([tools / "wix.exe", "build", "-arch", "x64", "-d", f"Version={release}",
+    subprocess.run([tools / "wix.exe", "build", "-arch", "x64", "-d", f"Version={msi_version(release)}",
                     "-d", f"Payload={work}", "-d", f"Source={HERE}", "-pdbtype", "none",
                     "-o", output, HERE / "hyperv.wxs"], cwd=work, check=True)
+
+
+def build_update(binary, output):
+    with binary.open("rb") as src, output.open("wb") as raw:
+        with gzip.GzipFile(filename=binary.name, mode="wb", fileobj=raw, compresslevel=6, mtime=0) as gz:
+            shutil.copyfileobj(src, gz)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=["pve", "hyperv"])
-    parser.add_argument("--version", type=version, default="0.0.1")
+    parser.add_argument("--version", type=version, default="dev")
     parser.add_argument("--out", type=Path, default=CONTROLLER / "dist")
     args = parser.parse_args()
     windows = args.target == "hyperv"
     if windows and os.name != "nt":
         parser.error("Hyper-V MSI builds require Windows with the .NET SDK")
-    suffix = "HyperV-windows-amd64.msi" if windows else "PVE-linux-amd64.tar.gz"
-    target = args.out.resolve() / f"OpenQZ-Controller-{suffix}"
+    platform = "HyperV-windows-amd64" if windows else "PVE-linux-amd64"
+    base = args.out.resolve() / f"OpenQZ-Controller-{platform}"
+    target = base.with_suffix(".msi" if windows else ".tar.gz")
+    update = base.with_suffix(".gz")
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="openqz-build-") as temp:
         work = Path(temp)
-        build_payload(work, windows)
+        build_payload(work, windows, args.version)
         builder = build_msi if windows else build_pve
         builder(work, work / target.name, args.version)
+        binary = work / ("openqz-controller.exe" if windows else "openqz-controller")
+        build_update(binary, work / update.name)
         shutil.copyfile(work / target.name, target)
+        shutil.copyfile(work / update.name, update)
     print(target)
+    print(update)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ type Binding struct {
 
 type machine interface {
 	Inspect() (Binding, error)
+	PanelIndex(context.Context) ([]byte, error)
 	Pair(context.Context, string, func(hostwire.Pairing)) error
 	Resume(context.Context) error
 	Unbind(context.Context, bool) error
@@ -125,9 +126,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if read && (p == "/" || p == "/index.html") {
-		// The desktop and mapped consoles share the very same panel build.
-		// Only this local entry point supplies the pairing and service controls.
-		page, err := fs.ReadFile(panelweb.Assets(), "index.html")
+		page, err := a.index(r.Context())
 		if err != nil {
 			http.Error(w, "本机控制台资源缺失，请修复安装。", 500)
 			return
@@ -196,6 +195,21 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// The MSI launcher outlives controller updates. Use the running service's
+// matching index and hashed assets, but keep pairing available offline.
+func (a *app) index(ctx context.Context) ([]byte, error) {
+	a.mu.Lock()
+	state, err := a.host.Inspect()
+	a.mu.Unlock()
+	if err == nil && state.HostID > 0 && state.Ready {
+		page, err := a.host.PanelIndex(ctx)
+		if err == nil && bytes.Contains(page, []byte("<head>")) && bytes.Contains(page, []byte("./assets/")) {
+			return bytes.ReplaceAll(page, []byte("./assets/"), []byte("/panel/assets/")), nil
+		}
+	}
+	return fs.ReadFile(panelweb.Assets(), "index.html")
 }
 
 // Sandboxed plugin frames have opaque origins. Only their specific assets
