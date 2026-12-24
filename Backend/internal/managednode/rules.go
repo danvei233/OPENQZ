@@ -2,11 +2,80 @@ package managednode
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 
 	"openqz/internal/master"
 )
+
+type loginMapping struct {
+	ID    int64
+	State string
+	Rule  struct {
+		External string `json:"wan_port"`
+		IP       string `json:"lan_addr"`
+		Internal string `json:"lan_port"`
+	}
+}
+
+func (c *Client) CheckLoginPort(ctx context.Context, node master.Node, instance master.Instance, row master.InstanceNetworkRule, target string) error {
+	return c.loginPort(ctx, node, instance, "", row, target, false)
+}
+
+func (c *Client) UpdateLoginPort(ctx context.Context, node master.Node, instance master.Instance, taskID string, row master.InstanceNetworkRule, target string) error {
+	return c.loginPort(ctx, node, instance, taskID, row, target, true)
+}
+
+// Check the binding before queuing and again before changing the router.
+// Imported controller rules need not share the master's numeric IDs.
+func (c *Client) loginPort(ctx context.Context, node master.Node, instance master.Instance, taskID string, row master.InstanceNetworkRule, target string, apply bool) error {
+	reject := func(message string) error {
+		return nodeError{message: message, rejected: true, started: apply}
+	}
+	hostID, vmID, err := master.ControllerIDs(node, instance)
+	id, idErr := strconv.ParseInt(row.ID, 10, 64)
+	port, portErr := strconv.ParseUint(target, 10, 16)
+	if err != nil || hostID <= 0 || vmID <= 0 || (apply && taskID == "") || idErr != nil || id <= 0 || portErr != nil || port == 0 ||
+		row.InstanceID != instance.ID || row.NodeID != node.ID || !row.Rule.LegacySystem || row.Rule.Kind != "port" {
+		return reject("系统登录端口映射与实例绑定不符")
+	}
+	var rows []loginMapping
+	if err := c.call(ctx, hostID, vmID, "nat.list", "", nil, &rows); err != nil {
+		return provisionStageError("nat.list", err, apply)
+	}
+	matches := func(m loginMapping) bool {
+		return m.ID == id && m.Rule.External == row.Rule.SourcePort && m.Rule.IP == row.Rule.DestinationIP
+	}
+	var current loginMapping
+	for _, m := range rows {
+		if m.ID == id {
+			current = m
+			break
+		}
+	}
+	if !matches(current) || current.State != "normal" {
+		return reject("宿主机系统登录端口映射缺失、状态异常或与主控不一致")
+	}
+	if current.Rule.Internal != row.Rule.DestinationPort && current.Rule.Internal != target {
+		return reject("系统登录端口映射已变更，请核对宿主机规则")
+	}
+	if !apply {
+		return nil
+	}
+	// The router may already show the new port while the original task is
+	// still running. Require the final receipt under that same key.
+	var receipt json.RawMessage
+	params := map[string]any{"id": id, "internalPort": port}
+	if err := c.invoke(ctx, hostID, vmID, "nat.update", taskID+"/reinstall/login", params, &receipt, true); err != nil {
+		return provisionStageError("nat.update", err, true)
+	}
+	var updated loginMapping
+	if json.Unmarshal(receipt, &updated) != nil || !matches(updated) || updated.Rule.Internal != target {
+		return reject("宿主机系统登录端口更新回执不符")
+	}
+	return nil
+}
 
 func (c *Client) ForwardRange(ctx context.Context, id int64) (int, int, []int, error) {
 	var ports struct {

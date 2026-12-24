@@ -28,7 +28,7 @@ type templateSource interface {
 	ManagedImages(context.Context, int64, string) ([]PortalImage, error)
 }
 
-func (s *Service) ManagedTemplates(ctx context.Context, host int64, platform, currentOS string) ([]PortalImage, error) {
+func (s *Service) ManagedTemplates(ctx context.Context, host int64, platform string) ([]PortalImage, error) {
 	provider, ok := s.node.(templateSource)
 	if !ok || host <= 0 {
 		return nil, ErrConflict
@@ -42,15 +42,12 @@ func (s *Service) ManagedTemplates(ctx context.Context, host int64, platform, cu
 		if !ValidSystemID(row.SystemID) || strings.TrimSpace(row.Name) == "" || !ManagedTemplate(platform, row.FileName) {
 			continue
 		}
-		if currentOS != "" && strings.EqualFold(currentOS, "windows") != (row.OSType == "windows") {
-			continue
-		}
 		out = append(out, row)
 	}
 	return out, nil
 }
 func (s *Service) validateManagedImage(ctx context.Context, n Node, i Instance) error {
-	rows, err := s.ManagedTemplates(ctx, i.ControllerHostID, n.Type, "")
+	rows, err := s.ManagedTemplates(ctx, i.ControllerHostID, n.Type)
 	if err != nil {
 		return err
 	}

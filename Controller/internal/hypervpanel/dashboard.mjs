@@ -86,7 +86,7 @@ function compoundCapacity(parent, row) {
     ['卷物理占用', physical, 'physical'],
   ];
   const panel = node('div', null, 'compound-capacity');
-  panel.append(node('strong', row.path));
+  panel.append(node('strong', row.draining ? row.path + '（不再新加）' : row.path));
   if (row.error) { parent.append(panel); return; }
   const chart = node('div',null,'compound-chart');
   chart.setAttribute('aria-hidden','true');
@@ -257,7 +257,12 @@ async function renderStorage(root, api) {
   const summary = card(root, '存储池容量');
   await loadInto(summary, async () => {
     const [locations, settings] = await Promise.all([api.call('listStoragePools'), api.call('settings')]);
-    const pools = settings.storagePools || [];
+    const pools = [...(settings.storagePools || [])];
+    for (const row of locations || []) {
+      if (row.draining && !pools.some(pool => String(pool.id) === String(row.poolId))) {
+        pools.push({id:row.poolId, name:row.poolName, retired:true});
+      }
+    }
     for (const pool of pools) {
       const panel = card(root, pool.name);
       const rows = (locations || []).filter(row => String(row.poolId) === String(pool.id));
@@ -266,12 +271,12 @@ async function renderStorage(root, api) {
         const directory = node('div');
         compoundCapacity(directory, row);
         if (row.error) directory.append(statusPill('missing'), node('p', row.error, 'notice'));
-        else directory.append(statusPill('available'));
+        else if (!row.draining) directory.append(statusPill('available'));
         directories.append(directory);
       }
       if (rows.length) panel.append(directories);
       if (pool.limitBytes) capacity(panel, '存储池限额', rows.reduce((sum,row)=>sum+Number(row.allocated || 0),0), Number(pool.limitBytes), '各目录已分配容量合计');
-      panel.append(node('p', `容量限额 ${pool.limitBytes ? bytes(pool.limitBytes) : '按物理可用空间'} · 预留 ${bytes(pool.reserveBytes)}`));
+      if (!pool.retired) panel.append(node('p', `容量限额 ${pool.limitBytes ? bytes(pool.limitBytes) : '按物理可用空间'} · 预留 ${bytes(pool.reserveBytes)}`));
     }
     const metrics = node('div', null, 'metrics');
     metric(metrics, '存储池', pools.length);
@@ -457,6 +462,7 @@ async function hostSettings(root, api) {
     group.append(node('summary', title));
     root.append(group);
     await renderSettings(group, {call(name, input) {
+      if (name === 'settings') return api.call('readPageSettings');
       return name === 'saveSettings' ? api.call('savePageSection', {section:key, values:input}) : api.call(name,input);
     }}, key, value);
   }
@@ -653,7 +659,13 @@ async function renderSettings(root, api, sectionKey = section, current) {
     ({read, refresh} = quotaFields(form, value, api));
   }
   if (section === 'port-mapping') read = pve ? pvePortSettings(form, value, api) : portSettings(form, value, api);
-  if (section === 'storage') read = storageSettings(form, value, api);
+  if (section === 'storage') {
+    read = storageSettings(form, value, api);
+    if (!pve) refresh = async () => {
+      try { read.showDraining((await api.call('settings')).drainingPaths); }
+      catch { status.textContent = '设置已保存，重新打开页面可查看存量目录。'; }
+    };
+  }
   if (section === 'network') read = networkSettings(form, value);
   if (section === 'snapshot') {
     const panel = card(form, '快照默认设置');
@@ -745,11 +757,24 @@ function portSettings(form, value, api) {
 function storageSettings(form, value, api) {
   const provision = value.platform === 'pve' ? pveProvisionSettings(form, value) : null;
   const panel = card(form, '存储池目录与限额');
-  panel.append(node('p', '新建磁盘优先放到可分配空间最大的目录，空间相同时优先选已分配容量较少的目录。未配置数据盘池时，数据盘跟随系统盘；已配置但空间不足时，开通会失败。'));
+  panel.append(node('p', (provision ? '' : '优先使用能容纳磁盘的固态盘。') + '同类目录优先选可分配空间最大的，空间相同时选已分配容量较少的。未配置数据盘池时，数据盘跟随系统盘；已配置但空间不足时，开通会失败。'));
+  const draining = node('div', null, 'pool-directory-list');
+  if (!provision) {
+    panel.append(node('small', '移除仍有实例的目录或池后，只保留已有磁盘。最后一台实例及其磁盘删除后，目录自动从列表消失。'), draining);
+  }
   const rows = node('div');
   rows.style.cssText = 'display:grid;gap:16px';
   panel.append(rows);
   let nextID = (value.storagePools || []).reduce((maximum,pool)=>BigInt(pool.id)>maximum ? BigInt(pool.id) : maximum,0n)+1n;
+  function showDraining(paths) {
+    draining.replaceChildren();
+    for (const row of paths || []) {
+      if (BigInt(row.poolId) >= nextID) nextID = BigInt(row.poolId) + 1n;
+      draining.append(node('p', `${row.poolName} · ${row.path}（不再新加） · ${row.instances} 台`));
+    }
+    draining.hidden = !draining.childElementCount;
+  }
+  showDraining(value.drainingPaths);
   function add(pool) {
     const editor = node('div', null, 'pool-editor');
     const grid = node('div', null, 'form-grid');
@@ -822,7 +847,9 @@ function storageSettings(form, value, api) {
       control.disabled = false;
     }
   }), scanResults);
-  return () => ({ storagePools: [...rows.children].map(row => row.read()) });
+  const read = () => ({ storagePools: [...rows.children].map(row => row.read()) });
+  read.showDraining = showDraining;
+  return read;
 }
 
 function networkSettings(form, value) {

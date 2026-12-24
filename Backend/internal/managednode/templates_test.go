@@ -1,12 +1,38 @@
 package managednode
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
 
 	"openqz/internal/master"
 )
+
+type reinstallCatalogRepo struct {
+	master.Repository
+	currentOS string
+}
+
+func (r reinstallCatalogRepo) Instance(context.Context, string) (master.Instance, error) {
+	return master.Instance{ID: "2", NodeID: "3", ControllerHostID: 1, ControllerInstanceID: 2, OSType: r.currentOS}, nil
+}
+
+func (reinstallCatalogRepo) Node(context.Context, string) (master.Node, error) {
+	return master.Node{ID: "3", Type: "hyperv"}, nil
+}
+
+func TestManagedReinstallCatalogIncludesBothGuestTypes(t *testing.T) {
+	for _, current := range []string{"windows", "ubuntu"} {
+		service := master.New(reinstallCatalogRepo{currentOS: current}, &Client{Hub: &crossOSHub{}})
+		for _, principal := range []master.Principal{{Kind: "admin"}, {Kind: "instance", ID: "2"}} {
+			images, err := service.PortalImages(t.Context(), principal, "2")
+			if err != nil || len(images) != 2 || images[0].OSType != "ubuntu" || images[1].OSType != "windows" {
+				t.Fatalf("%s/%s: images=%+v err=%v", current, principal.Kind, images, err)
+			}
+		}
+	}
+}
 
 func TestHostTemplatesPlatformAndAmbiguity(t *testing.T) {
 	image := func(id int64, name string) mediaItem {

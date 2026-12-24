@@ -4,6 +4,31 @@ import { resolve } from "node:path";
 
 test.use({ channel: "msedge" });
 
+test("Hyper-V 移除有实例的目录后只读显示，不再提交为新机目录", async ({ page }) => {
+  const source = readFileSync(resolve("../internal/hypervpanel/dashboard.mjs"), "utf8");
+  await page.route("http://panel.test/**", route => route.request().url().endsWith(".mjs")
+    ? route.fulfill({contentType:"text/javascript", body:source.replaceAll("__SECTION__", '"storage"')})
+    : route.fulfill({contentType:"text/html; charset=utf-8", body:`<main></main><script type="module">
+      import { get } from "/storage.mjs";
+      const plugin = (await get("./Settings"))();
+      let saved = false;
+      plugin.mount(document.querySelector("main"), {call: async (name,input) => {
+        if (name === "settings") return {
+          storagePools:[{id:"9004",kind:"system",name:"系统盘",locations:saved ? ["E:/fast"] : ["C:/old","E:/fast"]}],
+          drainingPaths:saved ? [{poolId:"9004",poolName:"系统盘",path:"C:/old",instances:1}] : []
+        };
+        if (name === "saveSettings") { saved = true; window.sent = input; return {applied:true}; }
+        throw new Error(name);
+      }});
+    </script>`}));
+  await page.goto("http://panel.test/");
+  await page.getByLabel(/目录（每行一个/).fill("E:/fast");
+  await page.getByRole("button",{name:"保存设置"}).click();
+  await expect(page.getByText(/C:\/old（不再新加）/)).toBeVisible();
+  await page.getByRole("button",{name:"保存设置"}).click();
+  expect(await page.evaluate(() => Reflect.get(window,"sent").storagePools[0].locations)).toEqual(["E:/fast"]);
+});
+
 test("PVE 宿主机按 GiB 编辑限额，保存时保持空值和零的区别", async ({page}) => {
   const source = readFileSync(resolve("../internal/hypervpanel/dashboard.mjs"), "utf8");
   await page.route("http://panel.test/**", route => route.request().url().endsWith(".mjs")

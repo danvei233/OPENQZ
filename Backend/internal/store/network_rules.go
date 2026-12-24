@@ -114,6 +114,33 @@ func (s *Store) NetworkRule(ctx context.Context, instanceID, id string) (master.
 	}
 	return row.domain()
 }
+
+// Only the internal destination changes. All listener claims, rule IDs and
+// location aliases stay attached to the original row.
+func finishReinstallLoginPort(tx *gorm.DB, t master.Task) error {
+	change := t.ReinstallLoginRule
+	var row networkRuleRow
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND instance_id = ? AND node_id = ? AND kind = ? AND state = ? AND task_id = 0",
+			change.Previous.ID, t.InstanceID, change.Previous.NodeID, "port", "ready").Take(&row).Error
+	if err != nil {
+		return err
+	}
+	current, err := row.domain()
+	if err != nil {
+		return err
+	}
+	if !current.Rule.LegacySystem || current.Rule != change.Previous.Rule {
+		return master.ErrConflict
+	}
+	current.Rule.Name, current.Rule.DestinationPort = change.Name, change.DestinationPort
+	raw, err := json.Marshal(current.Rule)
+	if err != nil {
+		return err
+	}
+	return changed(tx.Model(&row).Update("rule_json", string(raw)), master.ErrConflict)
+}
+
 func networkRuleClaim(node master.Node, instanceID string, rule master.NetworkRule) string {
 	endpoint := node.URL
 	if (rule.Kind == "domain" && node.Type == "hyperv") || (rule.Kind == "port" && node.Type == "kvm") {

@@ -2,13 +2,17 @@ package managednode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	"openqz/domain"
+	hostwire "openqz/host-protocol"
+	"openqz/internal/hostcontrol"
 	"openqz/internal/master"
 )
 
@@ -30,13 +34,12 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 		if instance.State == "failed" {
 			return c.createManaged(ctx, node, instance, op)
 		}
-		op.Action = "reinstall"
 	case "create":
 		return c.createManaged(ctx, node, instance, op)
 	case "reset_network", "create_snapshot", "restore_snapshot", "remove_snapshot", "create_backup", "restore_backup", "remove_backup":
 		return c.Execute(ctx, node, instance, op)
 	}
-	if op.Action != "reinstall" {
+	if op.Action != "reinstall" && op.Action != "recreate" {
 		return master.NodeResult{}, nodeError{cause: domain.UnsupportedOperation(op.Action), rejected: true}
 	}
 	hostID, instanceID, err := master.ControllerIDs(node, instance)
@@ -46,12 +49,11 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 	if hostID == 0 || instanceID == 0 {
 		return master.NodeResult{}, failure("实例缺少新控制器绑定")
 	}
-	if strings.EqualFold(instance.OSType, "windows") != strings.EqualFold(op.OSType, "windows") {
-		return master.NodeResult{}, failure("镜像系统类型与虚拟机 Guest 绑定类型不同，请先更新控制器 Guest 绑定")
-	}
+	crossOS := strings.EqualFold(instance.OSType, "windows") != strings.EqualFold(op.OSType, "windows")
 	var capabilities struct {
 		GuestBootstrap struct {
 			IdentityInjection bool `json:"identityInjection"`
+			CrossOSReinstall  bool `json:"crossOSReinstall"`
 		} `json:"guest-bootstrap.v1"`
 	}
 	if err := c.call(ctx, hostID, 0, "capabilities", "", nil, &capabilities); err != nil {
@@ -59,6 +61,9 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 	}
 	if !capabilities.GuestBootstrap.IdentityInjection {
 		return master.NodeResult{}, failure("宿主机尚未提供镜像 Guest 身份初始化，系统盘未更改")
+	}
+	if crossOS && !capabilities.GuestBootstrap.CrossOSReinstall {
+		return master.NodeResult{}, failure("当前宿主机控制器不支持 Windows 与 Linux 互换重装，请先升级控制器，系统盘未更改")
 	}
 	catalog, err := c.media(ctx, hostID, true)
 	if err != nil {
@@ -70,17 +75,45 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 	}
 	selected, ok := selectedTemplate(catalog, platform, instance, op)
 	if !ok {
-		return master.NodeResult{}, failure("宿主机系统镜像未找到: " + op.OS)
+		return master.NodeResult{}, failure("宿主机系统镜像未找到或系统类型不匹配: " + op.OS)
 	}
 	if op.Password == "" {
 		return master.NodeResult{}, failure("重装任务缺少系统密码")
+	}
+	if err := c.checkReinstallDisk(ctx, hostID, instanceID, selected, crossOS); err != nil {
+		return master.NodeResult{}, err
+	}
+	// A static binding can answer "get" but cannot persist a new Guest OS.
+	if crossOS && (managedOption(instance, "managed_system_id") == 0 || instance.ControllerVMID != "") {
+		var records []struct {
+			HostID, ID int64
+			State      string
+		}
+		if err := c.call(ctx, hostID, 0, "instance.records", "", nil, &records); err != nil {
+			return master.NodeResult{}, err
+		}
+		ready := false
+		for _, record := range records {
+			if record.HostID == hostID && record.ID == instanceID && record.State == "ready" {
+				ready = true
+				break
+			}
+		}
+		if !ready {
+			return master.NodeResult{}, failure("控制器没有可更新的实例托管记录，无法跨系统重装，系统盘未更改")
+		}
+	}
+	diskParams := map[string]any{"mediaId": selected.ID, "mediaRef": selected.Ref}
+	// Keep the original payload for same-OS tasks already accepted before an upgrade.
+	if crossOS {
+		diskParams["guestOs"] = selected.GuestOS
 	}
 	stages := []struct {
 		action, suffix string
 		params         any
 	}{
 		{"power", "/reinstall/stop", map[string]any{"action": "force_off"}},
-		{"disk.reinstall", "/reinstall/disk", map[string]any{"mediaId": selected.ID, "mediaRef": selected.Ref}},
+		{"disk.reinstall", "/reinstall/disk", diskParams},
 		{"power", "/reinstall/start", map[string]any{"action": "start"}},
 	}
 	for index, stage := range stages {
@@ -88,6 +121,7 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 			return master.NodeResult{}, provisionStageError(stage.action, err, index > 0)
 		}
 	}
+	instance.OS, instance.OSType = op.OS, op.OSType
 	status, err := c.GuestStatus(ctx, node, instance)
 	if err != nil {
 		return master.NodeResult{}, provisionStageError("guest.status", err, true)
@@ -95,8 +129,14 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 	if status.State != "online" {
 		return master.NodeResult{}, nodeError{cause: domain.ErrGuestRestarting, started: true}
 	}
+	if crossOS && len(status.Environment) > 0 {
+		var env struct{ OS string }
+		if json.Unmarshal(status.Environment, &env) != nil || (env.OS != "" && env.OS != selected.GuestOS) {
+			return master.NodeResult{}, nodeError{cause: domain.ErrGuestRestarting, started: true}
+		}
+	}
 	username := "root"
-	if strings.EqualFold(op.OSType, "windows") {
+	if selected.GuestOS == "windows" {
 		username = "Administrator"
 	}
 	if err := c.call(ctx, hostID, instanceID, "guest.password", op.TaskID+"/reinstall/password", map[string]any{"username": username, "password": op.Password}, nil); err != nil {
@@ -109,6 +149,39 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 		return master.NodeResult{}, provisionStageError("network.apply", err, true)
 	}
 	return master.NodeResult{State: "running"}, nil
+}
+
+func (c *Client) checkReinstallDisk(ctx context.Context, hostID, instanceID int64, selected mediaItem, crossOS bool) error {
+	var vm struct {
+		Generation int
+		Disks      []observedDisk
+	}
+	if err := c.call(ctx, hostID, instanceID, "get", "", nil, &vm); err != nil {
+		return err
+	}
+	if vm.Generation != 0 && vm.Generation != selected.Generation {
+		return failure(fmt.Sprintf("镜像代次 Gen%d 与虚拟机 Gen%d 不匹配，系统盘未更改", selected.Generation, vm.Generation))
+	}
+	var system *observedDisk
+	for i := range vm.Disks {
+		if vm.Disks[i].Role != "system" {
+			continue
+		}
+		if system != nil {
+			return failure("虚拟机系统盘绑定不唯一，系统盘未更改")
+		}
+		system = &vm.Disks[i]
+	}
+	if crossOS && (vm.Generation == 0 || system == nil || system.Size == 0) {
+		return failure("未能确认虚拟机代次或系统盘容量，系统盘未更改")
+	}
+	if system != nil && system.Parent != "" {
+		return failure("系统盘仍有快照或差分盘，请先确认快照已合并，系统盘未更改")
+	}
+	if system != nil && system.Size > 0 && selected.VirtualSize > system.Size {
+		return failure(fmt.Sprintf("镜像需要 %.1f GiB，当前系统盘仅 %.1f GiB，请先扩容系统盘", float64(selected.VirtualSize)/(1<<30), float64(system.Size)/(1<<30)))
+	}
+	return nil
 }
 
 func provisionStageError(stage string, err error, started bool) error {
@@ -143,6 +216,33 @@ func (c *Client) createManaged(ctx context.Context, node master.Node, i master.I
 	hostID, instanceID, err := master.ControllerIDs(node, i)
 	if err != nil || hostID <= 0 || instanceID <= 0 || op.Password == "" {
 		return master.NodeResult{}, failure("缺少宿主机、实例标识或初始化密码")
+	}
+	// Once admitted, follow the original receipt. The template, catalog and
+	// network may change while a large disk is being copied.
+	if reader, ok := c.Hub.(interface {
+		TaskByKey(context.Context, int64, string) (hostcontrol.Task, error)
+	}); ok && op.TaskID != "" {
+		t, lookupErr := reader.TaskByKey(ctx, hostID, requestKey(hostID, instanceID, "instance.create", op.TaskID))
+		switch {
+		case lookupErr == nil:
+			if t.ID <= 0 || t.HostID != hostID || t.InstanceID != instanceID || t.Action != "instance.create" {
+				return master.NodeResult{}, nodeError{message: "开通回执与当前实例不符，已暂停下发"}
+			}
+			switch t.State {
+			case "succeeded":
+				var vm observation
+				if json.Unmarshal(t.Result, &vm) != nil {
+					return master.NodeResult{}, nodeError{message: "开通回执格式异常，正在核对"}
+				}
+				return c.finishCreate(ctx, hostID, instanceID, i, op, vm)
+			case "failed":
+				return master.NodeResult{}, failure(t.Error)
+			default:
+				return master.NodeResult{}, c.createProgress(ctx, t)
+			}
+		case !errors.Is(lookupErr, hostcontrol.ErrMissing):
+			return master.NodeResult{}, nodeError{message: "暂时无法读取开通回执，正在重试查询"}
+		}
 	}
 	media, err := c.media(ctx, hostID, op.Action == "recreate")
 	if err != nil {
@@ -220,19 +320,74 @@ func (c *Client) createManaged(ctx context.Context, node master.Node, i master.I
 		p["networkId"], p["attachmentId"] = managedOption(i, "managed_network_id"), nic
 		p["initialNetwork"] = map[string]any{"cidr": fmt.Sprintf("%s/%d", ip, ones), "gateway": gw, "dns": dns}
 	}
-	var bps uint64
-	bandwidth, configured := master.InstanceConfiguration(i.Network)["bandwidth"]
-	if configured {
-		bps, err = bandwidthBits(bandwidth)
-		if err != nil {
-			return master.NodeResult{}, err
-		}
-		if bps > 0 && managedNIC(i) == 0 {
-			return master.NodeResult{}, failure("未指定主网卡，无法设置出站带宽")
-		}
+	if _, _, err := createBandwidth(i); err != nil {
+		return master.NodeResult{}, err
 	}
 	var vm observation
-	if err := c.call(ctx, hostID, instanceID, "instance.create", op.TaskID, p, &vm); err != nil {
+	if err := c.invoke(ctx, hostID, instanceID, "instance.create", op.TaskID, p, &vm, true); err != nil {
+		return master.NodeResult{}, err
+	}
+	return c.finishCreate(ctx, hostID, instanceID, i, op, vm)
+}
+
+func (c *Client) createProgress(ctx context.Context, t hostcontrol.Task) error {
+	detail := "等待宿主机接单"
+	if t.State == "running" {
+		detail = "正在创建虚拟机，等待阶段回报"
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		res, err := c.Hub.Query(probe, t.HostID, hostwire.Operation{Action: "task.get", LookupTaskID: t.ID})
+		var live struct {
+			ID, InstanceID int64
+			State          string
+			Progress       struct {
+				Stage       string
+				Done, Total uint64
+				UpdatedAt   time.Time
+			}
+		}
+		if err == nil && res.State == "succeeded" && json.Unmarshal(res.Result, &live) == nil && live.ID == t.ID && live.InstanceID == t.InstanceID {
+			p := live.Progress
+			if live.State == "running" {
+				// Only expose fixed stage labels and measured counters, never host paths or credentials.
+				if stage := map[string]string{
+					"prepare": "正在核对镜像、内存和存储空间", "disks": "正在创建虚拟机和磁盘",
+					"copy": "正在复制系统盘", "convert": "正在转换系统盘", "attach": "正在挂载磁盘和配置网卡",
+					"boot": "正在启动虚拟机", "guest": "已启动，等待 Guest 上线", "password": "正在设置系统密码", "network": "正在配置网络",
+				}[p.Stage]; stage != "" {
+					detail = stage
+				}
+				if p.Stage == "copy" && p.Total > 0 && p.Done <= p.Total && p.Total <= 64<<40 {
+					detail += fmt.Sprintf(" %d%%（%.1f / %.1f GiB）", p.Done*100/p.Total, float64(p.Done)/(1<<30), float64(p.Total)/(1<<30))
+					if age := time.Since(p.UpdatedAt); !p.UpdatedAt.IsZero() && age > time.Minute && p.Done < p.Total {
+						detail += fmt.Sprintf("，%d 秒未收到新增写入进度", int(age.Seconds()))
+					}
+				}
+			} else if live.State == "succeeded" || live.State == "failed" {
+				detail = "正在确认宿主机最终回执"
+			}
+		} else if err != nil || res.State != "succeeded" {
+			detail = "暂未取得实时进度，正在核对原任务"
+		}
+	}
+	return nodeError{message: fmt.Sprintf("宿主机任务 %d：%s", t.ID, detail), started: t.State == "running", waiting: true}
+}
+
+func createBandwidth(i master.Instance) (uint64, bool, error) {
+	value, ok := master.InstanceConfiguration(i.Network)["bandwidth"]
+	if !ok {
+		return 0, false, nil
+	}
+	bps, err := bandwidthBits(value)
+	if err == nil && bps > 0 && managedNIC(i) == 0 {
+		err = failure("未指定主网卡，无法设置出站带宽")
+	}
+	return bps, true, err
+}
+
+func (c *Client) finishCreate(ctx context.Context, hostID, instanceID int64, i master.Instance, op master.Operation, vm observation) (master.NodeResult, error) {
+	bps, configured, err := createBandwidth(i)
+	if err != nil {
 		return master.NodeResult{}, err
 	}
 	if vm.Name != i.Name || vm.GUID == "" || powerState(vm.State) != "running" {

@@ -237,6 +237,16 @@ try {
    })
   }
   'storage.inspect' {
+   # Match the actual volume, including mount points. Unsupported storage
+   # providers fall back to capacity-based placement.
+   $fastVolumes=@{}
+   try {
+     $ssdIds=@(Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.MediaType -eq 'SSD' -and $_.UniqueId } | ForEach-Object { $_.UniqueId })
+     $fastDisks=@(Get-Disk | Where-Object { $_.BusType -eq 'NVMe' -or ($_.UniqueId -and $_.UniqueId -in $ssdIds) } | ForEach-Object { $_.Number })
+     foreach($part in Get-Partition){
+       if($part.DiskNumber -in $fastDisks){foreach($mount in $part.AccessPaths){if($mount){$fastVolumes[$mount]=$true}}}
+     }
+   } catch {}
    $locations=@(foreach($path in $p.paths){
      try {
        NoLinks $path
@@ -246,7 +256,7 @@ try {
        if($volume.Count -ne 1){throw 'Storage location has an ambiguous volume'}
        $files=@(Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force -Attributes !ReparsePoint)
        $physical=[uint64](($files|Measure-Object Length -Sum).Sum)
-       [pscustomobject]@{path=$path;volume=[string]$volume[0].UniqueId;size=[uint64]$volume[0].Size;free=[uint64]$volume[0].SizeRemaining;used=$physical;error=''}
+       [pscustomobject]@{path=$path;volume=[string]$volume[0].UniqueId;solidState=$fastVolumes.ContainsKey([string]$volume[0].UniqueId);size=[uint64]$volume[0].Size;free=[uint64]$volume[0].SizeRemaining;used=$physical;error=''}
      } catch {[pscustomobject]@{path=$path;volume='';size=0;free=0;error=$_.Exception.Message}}
    })
    function DiskUsage($directory) {
@@ -265,6 +275,9 @@ try {
    [pscustomobject]@{locations=$locations;used=$used;dataUsed=$dataUsed}
   }
   'instance.create' {
+   function ReportStage($stage,$done=0,$total=0){
+     if($p.reportProgress){[Console]::Error.WriteLine("OQZ:$stage $done $total")}
+   }
    $c=$p.config
    $root=ResourceRoot $p $false
    $dataRoot=ResourceRoot $p $false $true
@@ -317,10 +330,28 @@ try {
      if(-not(Test-Path -LiteralPath $diskPath)){
        if($binding.role -eq 'system' -and $p.image){
          $copy=$diskPath+'.copying.vhdx'
+         if(Test-Path -LiteralPath $copy){Remove-Item -LiteralPath $copy -Force}
          if([IO.Path]::GetExtension($p.image) -ieq '.vhd'){
-           if(Test-Path -LiteralPath $copy){Remove-Item -LiteralPath $copy -Force}
+           ReportStage 'convert'
            Convert-VHD -Path $p.image -DestinationPath $copy -VHDType Dynamic|Out-Null
-         }else{Copy-Item -LiteralPath $p.image -Destination $copy -Force}
+         }else{
+           $target=[IO.File]::Open($copy,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+           try {
+             $buf=New-Object byte[] 4194304
+             $clock=[Diagnostics.Stopwatch]::StartNew()
+             ReportStage 'copy' 0 $imageRead.Length
+             while(($count=$imageRead.Read($buf,0,$buf.Length)) -gt 0){
+               $target.Write($buf,0,$count)
+               if($clock.ElapsedMilliseconds -ge 1500){
+                 ReportStage 'copy' $target.Position $imageRead.Length
+                 $clock.Restart()
+               }
+             }
+             if($target.Position -ne $imageRead.Length){throw 'Incomplete system disk copy'}
+             $target.Flush($true)
+           } finally {$target.Dispose()}
+         }
+         ReportStage 'attach'
          Move-Item -LiteralPath $copy -Destination $diskPath -Force
        } else {New-VHD -Path $diskPath -SizeBytes $size -Dynamic|Out-Null}
      }
@@ -373,7 +404,7 @@ try {
    $temp=$root.marker+'.tmp'
    [IO.File]::WriteAllText($temp,($root.owner|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
    Move-Item -LiteralPath $temp -Destination $root.marker -Force
-   if($c.start){$machine|Start-VM|Out-Null}
+   if($c.start){ReportStage 'boot';$machine|Start-VM|Out-Null}
    $actual=Get-VM -Id $machine.Id
    if($actual.ProcessorCount -ne $c.cpu -or $actual.MemoryStartup -ne $c.memoryBytes -or ($c.start -and $actual.State -ne 'Running')){throw 'Created VM configuration readback differs'}
    VMInfo $actual
@@ -625,7 +656,46 @@ try {
   'snapshot.restore' {NeedOff $vm;$s=Checkpoint $vm $p.guid;Restore-VMSnapshot -VMSnapshot $s -Confirm:$false|Out-Null;VMInfo (Get-VM -Id $vm.Id)}
   'snapshot.delete' {$s=Checkpoint $vm $p.guid;Remove-VMSnapshot -VMSnapshot $s -Confirm:$false|Out-Null;if(@($vm|Get-VMSnapshot|Where-Object Id -eq ([guid]$p.guid)).Count){throw 'Checkpoint still exists'};$true}
   'backup.export' {Export-VM -VM $vm -Path $p.path|Out-Null;$true}
-  'disk.replace' {NeedOff $vm;if(@($vm|Get-VMSnapshot).Count){throw 'Disk replacement requires a VM without checkpoints'};$d=MatchDisk $vm $p.slot;$old=$d.Path;if(-not $old -or $old -ne $p.previousPath){throw 'Disk changed since it was observed'};$nv=Get-VHD -Path $p.path;if($nv.ParentPath){throw 'Replacement VHD must be standalone'};Set-VMHardDiskDrive -VMHardDiskDrive $d -Path $p.path|Out-Null;$a=MatchDisk (Get-VM -Id $vm.Id) $p.slot;if($a.Path -ne $p.path){throw 'Disk replacement readback differs'};[pscustomobject]@{previousPath=$old;currentPath=$a.Path}}
+  'disk.replace' {
+   NeedOff $vm
+   if(@($vm|Get-VMSnapshot).Count){throw 'Disk replacement requires a VM without checkpoints'}
+   $d=MatchDisk $vm $p.slot
+   $old=$d.Path
+   if(-not $old -or $old -ne $p.previousPath){throw 'Disk changed since it was observed'}
+   if($p.owner){
+     $root=ResourceRoot $p.owner $false
+     $owned=OwnedVM $root $p.vmId
+     if(-not $owned -or $owned.Id -ne $vm.Id -or -not (Inside $root.directory $old) -or -not (Inside $root.directory $p.path)){throw 'System disk is outside its managed VM directory'}
+     NoLinks $p.path
+   }
+   $nv=Get-VHD -Path $p.path
+   if($nv.ParentPath -or $nv.Attached){throw 'Replacement VHD must be standalone and offline'}
+   if($p.generation){
+     $current=Get-VHD -Path $old
+     if($vm.Generation -ne $p.generation -or $current.ParentPath -or $current.Size -ne [uint64]$p.size -or $nv.Size -gt $current.Size){throw 'Installation image does not match the VM or system disk'}
+     if($nv.Size -lt $current.Size){Resize-VHD -Path $p.path -SizeBytes $current.Size|Out-Null}
+     if((Get-VHD -Path $p.path).Size -ne $current.Size){throw 'Replacement VHD size readback differs'}
+   }
+   $boot=$p.secureBoot
+   if($vm.Generation -eq 2 -and $p.guestOs){$boot=if($p.guestOs -eq 'linux'){'Off'}else{'On'}}
+   $prior=$null
+   if($boot){$prior=[string]($vm|Get-VMFirmware).SecureBoot}
+   try {
+     if($boot -and $prior -ne $boot){$vm|Set-VMFirmware -EnableSecureBoot $boot|Out-Null}
+     Set-VMHardDiskDrive -VMHardDiskDrive $d -Path $p.path|Out-Null
+     $fresh=Get-VM -Id $vm.Id
+     $a=MatchDisk $fresh $p.slot
+     if($a.Path -ne $p.path -or ($boot -and [string]($fresh|Get-VMFirmware).SecureBoot -ne $boot)){throw 'Disk replacement readback differs'}
+   } catch {
+     $fresh=Get-VM -Id $vm.Id
+     NeedOff $fresh
+     $a=MatchDisk $fresh $p.slot
+     if($a.Path -eq $p.path){Set-VMHardDiskDrive -VMHardDiskDrive $a -Path $old|Out-Null}
+     if($prior -and $prior -ne $boot){$fresh|Set-VMFirmware -EnableSecureBoot $prior|Out-Null}
+     throw
+   }
+   [pscustomobject]@{previousPath=$old;currentPath=$a.Path;previousSecureBoot=$prior}
+  }
   default {throw 'Unknown Hyper-V operation'}
  }
  if($null -eq $result){[Console]::WriteLine('null')}else{[Console]::WriteLine((ConvertTo-Json -InputObject $result -Depth 12 -Compress))}

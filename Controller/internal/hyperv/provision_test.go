@@ -99,6 +99,44 @@ type provisionPlatform struct {
 	failDelete bool
 }
 
+type copyingPlatform struct {
+	*provisionPlatform
+	service *Service
+	t       *testing.T
+}
+
+func (p copyingPlatform) Execute(ctx context.Context, op string, in any) (json.RawMessage, error) {
+	if op == "instance.create" {
+		stream := &provisionStderr{ctx: ctx}
+		_, _ = stream.Write([]byte("OQZ:copy 53687"))
+		_, _ = stream.Write([]byte("0912 1073741824\r\nordinary error\n"))
+		raw, err := p.service.Execute(ctx, Request{Action: "task.get", LookupTask: 752})
+		var task struct {
+			State    string
+			Progress struct {
+				Stage       string
+				Done, Total uint64
+			}
+		}
+		if err != nil || json.Unmarshal(raw, &task) != nil || task.State != "running" || task.Progress.Stage != "copy" || task.Progress.Done != 536870912 || task.Progress.Total != 1073741824 || stream.String() != "ordinary error\n" {
+			p.t.Errorf("missing in-flight progress: %s, %v", raw, err)
+		}
+	}
+	return p.provisionPlatform.Execute(ctx, op, in)
+}
+
+func TestTaskGetReportsCopyUntilCompletion(t *testing.T) {
+	s, p := provisionFixture(t)
+	s.Platform = copyingPlatform{p, s, t}
+	if _, err := s.Execute(t.Context(), createRequest(201, 752)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := s.Execute(t.Context(), Request{Action: "task.get", LookupTask: 752})
+	if err != nil || strings.Contains(string(raw), "progress") || !strings.Contains(string(raw), `"state":"succeeded"`) {
+		t.Fatalf("stale copy: %s %v", raw, err)
+	}
+}
+
 func (p *provisionPlatform) Execute(_ context.Context, action string, input any) (json.RawMessage, error) {
 	p.calls = append(p.calls, action)
 	switch action {

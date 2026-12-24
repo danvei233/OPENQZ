@@ -53,8 +53,18 @@ func registeredMedia(items []mediaItem, kind, platform string) []mediaItem {
 
 func selectedTemplate(items []mediaItem, platform string, instance master.Instance, op master.Operation) (mediaItem, bool) {
 	for _, m := range registeredMedia(items, "image", platform) {
-		matches := m.Name == op.OS || op.OS == instance.OS && instance.MatchesManagedTemplate(platform, m.Name, m.SystemID)
-		if matches && (m.GuestOS == "windows") == (op.OSType == "windows") {
+		if (m.GuestOS == "windows") != (op.OSType == "windows") {
+			continue
+		}
+		if m.Name == op.OS {
+			// Reinstalls must still match the published OS group after a catalog refresh.
+			osType, _ := master.ManagedImageType(m.GuestOS, m.OSType)
+			if op.Action == "reinstall" && osType != op.OSType {
+				continue
+			}
+			return m, true
+		}
+		if op.OS == instance.OS && instance.MatchesManagedTemplate(platform, m.Name, m.SystemID) {
 			return m, true
 		}
 	}

@@ -139,7 +139,7 @@ func (s *Server) controllerRoutes(router *gin.Engine, admin *gin.RouterGroup) {
 			if host.ID != id {
 				continue
 			}
-			items, err := s.service.ManagedTemplates(ctx, id, host.Platform, "")
+			items, err := s.service.ManagedTemplates(ctx, id, host.Platform)
 			if err != nil {
 				writeError(c, err)
 				return

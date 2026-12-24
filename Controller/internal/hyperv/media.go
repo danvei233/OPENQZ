@@ -12,12 +12,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
 	"openqz/controller/internal/media"
 	host "openqz/controller/sdk/host/v1"
 
@@ -401,7 +403,10 @@ func copyFile(ctx context.Context, src, dst string) error {
 	if e == nil {
 		e = b.Sync()
 	}
-	return errors.Join(e, b.Close())
+	if e = errors.Join(e, b.Close()); e != nil {
+		return errors.Join(e, os.Remove(dst))
+	}
+	return nil
 }
 
 type contextReader struct {
@@ -415,15 +420,32 @@ func (r contextReader) Read(b []byte) (int, error) {
 	}
 	return r.Reader.Read(b)
 }
-func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.ID, ref string) (any, error) {
+
+// ReinstallPlan lets PVE keep the VM locked until the disk, native reservation
+// and Guest binding agree. Commit runs only after native readback succeeds.
+type ReinstallPlan struct {
+	Binding    Binding
+	Disk       Disk
+	Path       string
+	Generation int
+	GuestOS    string
+	Commit     func(update func(*gorm.DB) error) error
+}
+
+func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.ID, ref, expectedOS string) (any, error) {
 	item, e := s.resolveMedia(id, ref, "image")
 	if e != nil {
 		return nil, e
 	}
-	src := item.path
+	if (item.GuestOS != "linux" && item.GuestOS != "windows") || (expectedOS != "" && item.GuestOS != expectedOS) {
+		return nil, domain.ErrTemplateMismatch
+	}
 	var d DiskBinding
 	for _, m := range b.Disks {
 		if m.Role == "system" {
+			if d.ID != 0 {
+				return nil, domain.ErrSystemDisk
+			}
 			d = m
 		}
 	}
@@ -437,56 +459,152 @@ func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.I
 	suffix, peer := "-guest.vhdx", strings.ToLower(b.VMID)
 	if s.Config.VSOCK != nil {
 		suffix = "-guest.qcow2"
-		peer = s.Config.ResolveCID(b.VMID)
-		vm, err := s.observe(ctx, b)
-		if err != nil {
-			return nil, err
-		}
-		if item.GuestOS != b.GuestOS || item.Generation != vm.Generation {
-			return nil, domain.ErrTemplateMismatch
+		peer = s.Config.VSOCK[b.VMID]
+		if s.Config.ResolveCID != nil {
+			peer = s.Config.ResolveCID(b.VMID)
 		}
 	}
-	if !strings.HasSuffix(strings.ToLower(src), suffix) {
+	if !strings.HasSuffix(strings.ToLower(item.path), suffix) {
 		return nil, domain.ErrTemplate
 	}
-	result, err := s.replaceDisk(ctx, b, r, d, src)
+	if !s.Config.matchesPeer(b, peer) {
+		return nil, domain.ErrGuestBindingMismatch
+	}
+	vm, prev, err := s.replacementDisk(ctx, b, d)
 	if err != nil {
 		return nil, err
 	}
+	if item.Generation != vm.Generation || item.VirtualSize > prev.Size {
+		return nil, domain.ErrTemplateMismatch
+	}
+	changed := b.GuestOS != item.GuestOS
+	var record instanceRecord
+	db := s.Ledger.db.WithContext(ctx)
+	if changed {
+		// Configured imports have no writable managed OS binding.
+		if _, err := s.Config.binding(b.ID); err == nil || (b.GuestOS != "linux" && b.GuestOS != "windows") {
+			return nil, domain.ErrGuestBinding
+		}
+		if err := db.Where("host_id=? AND id=? AND state=?", s.Config.HostID, b.ID, "ready").Take(&record).Error; err != nil {
+			return nil, err
+		}
+		var active Binding
+		if json.Unmarshal([]byte(record.Binding), &active) != nil || !reflect.DeepEqual(active, b) {
+			return nil, domain.ErrGuestBindingMismatch
+		}
+	}
+	var existing guestEnrollment
+	err = db.Where("host_id=? AND instance_id=?", s.Config.HostID, b.ID).Take(&existing).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if err == nil && (existing.Peer != peer || existing.ProviderRef != b.VMID || existing.Transport != string(s.Config.guestTransport())) {
+		return nil, domain.ErrGuestBindingMismatch
+	}
+	commit := func(update func(*gorm.DB) error) error {
+		return s.commitReinstall(ctx, record, b, item.GuestOS, peer, update)
+	}
+	if s.Config.VSOCK != nil {
+		provider, ok := s.Platform.(interface {
+			ReinstallDisk(context.Context, ReinstallPlan) (any, error)
+		})
+		if !ok {
+			return nil, domain.ErrPVEPlatform
+		}
+		return provider.ReinstallDisk(ctx, ReinstallPlan{Binding: b, Disk: prev, Path: item.path, Generation: item.Generation, GuestOS: item.GuestOS, Commit: commit})
+	}
+	payload := map[string]any{"generation": item.Generation, "size": prev.Size}
+	if changed {
+		payload["guestOs"] = item.GuestOS
+		payload["owner"] = record.storageParams()
+	}
+	result, err := s.replaceVHD(ctx, b, r, prev, item.path, payload)
+	if err != nil {
+		return nil, err
+	}
+	if err := commit(nil); err != nil {
+		var before struct{ PreviousSecureBoot string }
+		_ = json.Unmarshal(result, &before)
+		life, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_, rollback := s.Platform.Execute(life, "disk.replace", map[string]any{"vmId": b.VMID, "slot": d.Slot, "previousPath": payload["path"], "path": prev.Path, "secureBoot": before.PreviousSecureBoot})
+		return nil, errors.Join(err, rollback)
+	}
+	return result, nil
+}
+
+func (s *Service) commitReinstall(ctx context.Context, record instanceRecord, b Binding, guestOS, peer string, update func(*gorm.DB) error) error {
 	s.Ledger.enrollMu.Lock()
 	defer s.Ledger.enrollMu.Unlock()
-	// The replacement was read back while powered off. Allow exactly one
-	// fresh CSR from this VM, retaining the previous pin until it arrives.
-	db := s.Ledger.db.WithContext(context.WithoutCancel(ctx))
-	err = db.Model(&guestEnrollment{}).Where("host_id=? AND instance_id=? AND peer=?", s.Config.HostID, b.ID, peer).Update("reinstall_pending", true).Error
-	return result, err
+	life, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return s.Ledger.db.WithContext(life).Transaction(func(tx *gorm.DB) error {
+		if b.GuestOS != guestOS {
+			b.GuestOS = guestOS
+			res := tx.Model(&record).Where("state=? AND binding=?", "ready", record.Binding).Update("binding", string(marshal(b)))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return domain.ErrGuestBindingMismatch
+			}
+		}
+		if update != nil {
+			if err := update(tx); err != nil {
+				return err
+			}
+		}
+		// Allow one fresh CSR, retaining the previous pin until it arrives.
+		return tx.Model(&guestEnrollment{}).Where("host_id=? AND instance_id=? AND peer=?", s.Config.HostID, b.ID, peer).Update("reinstall_pending", true).Error
+	})
 }
-func (s *Service) replaceDisk(ctx context.Context, b Binding, r Request, d DiskBinding, src string) (any, error) {
+
+func (s *Service) replacementDisk(ctx context.Context, b Binding, d DiskBinding) (Observed, Disk, error) {
 	v, e := s.observe(ctx, b)
 	if e != nil {
-		return nil, e
+		return v, Disk{}, e
 	}
 	if v.State != "Off" {
-		return nil, domain.ErrDiskOffline
+		return v, Disk{}, domain.ErrDiskOffline
 	}
 	var prev Disk
 	for _, disk := range v.Disks {
-		if disk.ID == d.ID {
+		if disk.ID == d.ID && disk.Slot == d.Slot {
 			prev = disk
 		}
 	}
 	if prev.Path == "" || prev.Parent != "" {
-		return nil, domain.ErrDiskFile
+		return v, Disk{}, domain.ErrDiskFile
+	}
+	return v, prev, nil
+}
+
+func (s *Service) replaceDisk(ctx context.Context, b Binding, r Request, d DiskBinding, src string) (any, error) {
+	_, prev, e := s.replacementDisk(ctx, b, d)
+	if e != nil {
+		return nil, e
 	}
 	if s.Config.VSOCK != nil {
 		return s.Platform.Execute(ctx, "disk.replace", map[string]any{"vmId": b.VMID, "slot": d.Slot, "path": src, "previousPath": prev.Path})
 	}
+	return s.replaceVHD(ctx, b, r, prev, src, map[string]any{})
+}
+
+func (s *Service) replaceVHD(ctx context.Context, b Binding, r Request, prev Disk, src string, payload map[string]any) (json.RawMessage, error) {
 	dir := filepath.Dir(prev.Path)
-	dst := filepath.Join(dir, "openqz-"+strconv.FormatInt(int64(b.ID), 10)+"-"+strconv.FormatInt(int64(d.ID), 10)+"-"+strconv.FormatInt(int64(r.TaskID), 10)+filepath.Ext(src))
-	if e = copyFile(ctx, src, dst); e != nil {
+	dst := filepath.Join(dir, "openqz-"+strconv.FormatInt(int64(b.ID), 10)+"-"+strconv.FormatInt(int64(prev.ID), 10)+"-"+strconv.FormatInt(int64(r.TaskID), 10)+filepath.Ext(src))
+	if e := copyFile(ctx, src, dst); e != nil {
 		return nil, e
 	}
-	result, e := s.Platform.Execute(ctx, "disk.replace", map[string]any{"vmId": b.VMID, "slot": d.Slot, "path": dst, "previousPath": prev.Path})
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, os.Remove(dst))
+	}
+	// Once the native exchange starts, allow readback or rollback even if
+	// the client disconnects. The potentially long copy remains cancellable.
+	life, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	defer cancel()
+	payload["vmId"], payload["slot"], payload["path"], payload["previousPath"] = b.VMID, prev.Slot, dst, prev.Path
+	result, e := s.Platform.Execute(life, "disk.replace", payload)
 	if e != nil {
 		return nil, fmt.Errorf("replacement disk staged at %s; previous disk retained: %w", dst, e)
 	}

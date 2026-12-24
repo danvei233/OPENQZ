@@ -31,7 +31,7 @@ func (s *Service) PortalImages(ctx context.Context, principal Principal, id stri
 		return nil, err
 	}
 	if hostID > 0 {
-		return s.ManagedTemplates(ctx, hostID, node.Type, instance.OSType)
+		return s.ManagedTemplates(ctx, hostID, node.Type)
 	}
 	lineID, _ := node.Options["line_id"].(string)
 	return s.LineImages(ctx, lineID, instance.CPU, instance.MemoryMB)

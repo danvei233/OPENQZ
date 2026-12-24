@@ -3,15 +3,27 @@ package master
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
-	"openqz/domain"
+	"strings"
 	"time"
+
+	"openqz/domain"
 )
 
 type natProvisioningRepository interface {
 	networkRuleRepository
 	CompleteNATPortInitialization(context.Context, string, string, []string) error
 	NamedBusinessID(context.Context, string, string) (string, error)
+}
+
+type loginPort struct{ name, destination string }
+
+func systemLoginPort(osType string) loginPort {
+	if strings.EqualFold(osType, "windows") {
+		return loginPort{"远程桌面", "3389"}
+	}
+	return loginPort{"ssh", "22"}
 }
 
 // System mappings belong to a confirmed VM. Repeated callbacks reuse the
@@ -34,18 +46,14 @@ func (s *Service) initializeNATPorts(ctx context.Context, instanceID string) {
 	if err != nil {
 		return
 	}
-	ports := []struct{ name, destination string }{{"ssh", "22"}, {"远程桌面", "3389"}}
+	ports := []loginPort{systemLoginPort("linux"), systemLoginPort("windows")}
 	if instance.ControllerHostID > 0 {
 		node, err = s.portNode(ctx, node, instance)
 		if err != nil {
 			slog.Warn("NAT port range unavailable", "instance", instanceID, "error", err)
 			return
 		}
-		if instance.OSType == "windows" {
-			ports = ports[1:]
-		} else {
-			ports = ports[:1]
-		}
+		ports = []loginPort{systemLoginPort(instance.OSType)}
 	}
 	ids := make([]string, 0, len(ports))
 	principal := Principal{Kind: "admin"}
@@ -96,4 +104,60 @@ func (s *Service) initializeNATPorts(ctx context.Context, instanceID string) {
 	if err := repo.CompleteNATPortInitialization(ctx, instanceID, node.ID, ids); err != nil && !errors.Is(err, ErrConflict) {
 		slog.Warn("NAT system port setup could not be finalized", "instance", instanceID)
 	}
+}
+
+type managedLoginPortClient interface {
+	CheckLoginPort(context.Context, Node, Instance, InstanceNetworkRule, string) error
+	UpdateLoginPort(context.Context, Node, Instance, string, InstanceNetworkRule, string) error
+}
+
+type LoginPortChange struct {
+	Previous              InstanceNetworkRule
+	Name, DestinationPort string
+}
+
+// The busy instance locks out rule edits during reinstall. Rebuild the same
+// plan from its ready rules after a restart, until Finish commits both changes.
+func (s *Service) reinstallLoginPort(ctx context.Context, i Instance, task Task) (*LoginPortChange, error) {
+	from, to := systemLoginPort(i.OSType), systemLoginPort(task.NextOSType)
+	if !task.ManagedProvision || task.Action != "reinstall" || from == to {
+		return nil, nil
+	}
+	repo, ok := s.repo.(networkRuleRepository)
+	if !ok {
+		return nil, ErrConflict
+	}
+	rows, err := repo.NetworkRules(ctx, i.ID)
+	if err != nil {
+		return nil, err
+	}
+	var source *InstanceNetworkRule
+	var sources, targets int
+	for _, row := range rows {
+		r := row.Rule
+		if row.State != "ready" || row.NodeID != i.NodeID || !r.LegacySystem || r.Kind != "port" || strings.EqualFold(r.Protocol, "udp") {
+			continue
+		}
+		switch r.DestinationPort {
+		case to.destination:
+			targets++
+		case from.destination:
+			sources++
+			source = &row
+		}
+	}
+	// Imported instances may already have one system rule for each OS.
+	if targets == 1 {
+		return nil, nil
+	}
+	if targets > 1 || sources > 1 {
+		return nil, fmt.Errorf("%w: 存在多条系统登录端口映射，请先核对网络规则", ErrConflict)
+	}
+	if source == nil {
+		return nil, nil
+	}
+	if _, ok := s.node.(managedLoginPortClient); !ok {
+		return nil, fmt.Errorf("%w: 控制器无法更新系统登录端口映射", ErrConflict)
+	}
+	return &LoginPortChange{Previous: *source, Name: to.name, DestinationPort: to.destination}, nil
 }

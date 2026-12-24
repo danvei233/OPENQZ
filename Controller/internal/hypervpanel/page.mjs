@@ -95,7 +95,8 @@ function mount(root, api) {
     const storage = group('存储池');
     const kinds = { backup: '备份', snapshot: '快照', system: '系统盘', data: '数据盘' };
     grid(storage, (value.storagePools || []).map(pool => [`${pool.name} · ${kinds[pool.kind] || '通用'}`, `${(pool.locations || []).join('、')} · 限额 ${bytes(pool.limitBytes)} · 预留 ${bytes(pool.reserveBytes)}`]));
-    if (!(value.storagePools || []).length) grid(storage, [['存储池', '尚未配置']]);
+    grid(storage, (value.drainingPaths || []).map(row => [row.poolName, `${row.path}（不再新加） · ${row.instances} 台`]));
+    if (!value.storagePools?.length && !value.drainingPaths?.length) grid(storage, [['存储池', '尚未配置']]);
 
     const forwarding = group('端口映射与网络灾备');
     grid(forwarding, [

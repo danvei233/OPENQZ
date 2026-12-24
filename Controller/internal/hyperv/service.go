@@ -245,6 +245,9 @@ func (s *Service) run(ctx context.Context, b Binding, r Request) (any, error) {
 	case "network.host":
 		return s.Platform.Execute(ctx, "network.host", nil)
 	case "instance.create":
+		defer s.Ledger.progress.Delete(r.TaskID)
+		ctx = context.WithValue(ctx, provisionKey{}, func(p provisionProgress) { s.Ledger.progress.Store(r.TaskID, p) })
+		reportProvision(ctx, "prepare", 0, 0)
 		return s.create(ctx, r)
 	case "instance.delete":
 		return s.deleteInstance(ctx, r)
@@ -288,7 +291,7 @@ func (s *Service) run(ctx context.Context, b Binding, r Request) (any, error) {
 	if r.Action == "capabilities" {
 		native, ok := s.Guest.(NativeGuest)
 		caps := map[string]any{
-			"guest-bootstrap.v1": map[string]bool{"identityInjection": ok && native.issuer != nil},
+			"guest-bootstrap.v1": map[string]bool{"identityInjection": ok && native.issuer != nil, "crossOSReinstall": ok && native.issuer != nil},
 			"portRange":          map[string]uint16{"start": uint16(s.Config.ForwardPortStart), "end": uint16(s.Config.ForwardPortEnd)},
 			"lifecycle.v1":       []string{"inventory", "power", "update"},
 			"storage.v1":         []string{"inventory", "expand", "maximum_iops", "replace_system_image"},
@@ -484,11 +487,12 @@ func (s *Service) run(ctx context.Context, b Binding, r Request) (any, error) {
 		p, e := params[struct {
 			MediaID  host.ID
 			MediaRef string
+			GuestOS  string
 		}](r.Params)
 		if e != nil {
 			return nil, e
 		}
-		return s.reinstall(ctx, b, r, p.MediaID, p.MediaRef)
+		return s.reinstall(ctx, b, r, p.MediaID, p.MediaRef, p.GuestOS)
 	case "dvd":
 		p, e := params[struct {
 			MediaID  *host.ID

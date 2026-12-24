@@ -85,8 +85,11 @@ func (s *Service) PortalConsole(ctx context.Context, instance Instance) (Console
 		out.AreaName = text(region, "name")
 	}
 	if hostID > 0 {
-		if images, err := s.ManagedTemplates(ctx, hostID, node.Type, instance.OSType); err == nil {
+		if images, err := s.ManagedTemplates(ctx, hostID, node.Type); err == nil {
 			for _, image := range images {
+				if instance.OSType != "" && strings.EqualFold(instance.OSType, "windows") != (image.OSType == "windows") {
+					continue
+				}
 				if instance.MatchesManagedTemplate(node.Type, image.FileName, image.SystemID) {
 					out.OSName = image.Name
 					break

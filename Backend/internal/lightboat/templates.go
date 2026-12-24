@@ -73,7 +73,7 @@ func (s *Service) hostImages(ctx context.Context, i master.Instance, f url.Value
 		return nil, err
 	}
 	if host > 0 && len(imgs) == 0 {
-		return nil, invalid("当前节点不支持此镜像：没有可用于当前系统类型的模板")
+		return nil, invalid("当前节点没有可用于重装的系统模板")
 	}
 	var items []candidate
 	counts := map[string]int{}

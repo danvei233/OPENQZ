@@ -920,6 +920,11 @@ func (s *Store) Finish(ctx context.Context, t master.Task, result, instState, ms
 			values["node_id"], values["network_json"] = t.TargetNodeID, encoded
 		}
 		if result == "succeeded" && t.Action == "reinstall" {
+			if t.ReinstallLoginRule != nil {
+				if err := finishReinstallLoginPort(tx, t); err != nil {
+					return err
+				}
+			}
 			values["os"], values["os_type"] = t.NextOS, t.NextOSType
 		}
 		if result == "succeeded" && t.Action == "update" {

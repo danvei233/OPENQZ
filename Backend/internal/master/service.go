@@ -988,6 +988,13 @@ func (s *Service) beginDispatch(ctx context.Context, p Principal, n Node, i Inst
 	if create || op.Action == "recreate" || op.Action == "reinstall" {
 		t.NextSystemPassword = op.Password
 	}
+	if login, err := s.reinstallLoginPort(ctx, i, t); err != nil {
+		return Task{}, err
+	} else if login != nil {
+		if err := s.node.(managedLoginPortClient).CheckLoginPort(ctx, n, i, login.Previous, login.DestinationPort); err != nil {
+			return Task{}, fmt.Errorf("%w: 重装前校验登录端口失败：%s", ErrConflict, err)
+		}
+	}
 	if op.Action == "update" && op.Configuration != nil {
 		t.TargetOptions = n.Options
 		t.NextNetwork = i.Network
@@ -1136,6 +1143,9 @@ func (s *Service) CallbackMessage(ctx context.Context, taskID, action string, su
 }
 
 func (s *Service) finishCallback(ctx context.Context, t Task, action string, success bool, message string) error {
+	if t.ManagedProvision && t.Action == "reinstall" {
+		return ErrConflict
+	}
 	if action == "create" && t.Action == "recreate" {
 		action = "recreate"
 	}

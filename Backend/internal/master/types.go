@@ -186,6 +186,7 @@ type NodeResult struct {
 	State    string
 }
 type Task struct {
+	ReinstallLoginRule                *LoginPortChange     `json:"-"`
 	Observed                          *ResourceObservation `json:"-"`
 	UpdatePlan                        *ManagedUpdatePlan   `json:"-"`
 	ManagedProvision                  bool                 `json:"-"`

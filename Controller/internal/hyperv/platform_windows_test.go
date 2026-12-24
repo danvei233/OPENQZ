@@ -94,6 +94,9 @@ function Get-VMFirmware {}
 function Get-NetFirewallRule {}
 function Remove-NetFirewallRule {}
 function Get-Volume {[pscustomobject]@{UniqueId='vol';Size=1TB;SizeRemaining=500GB}}
+function Get-PhysicalDisk {}
+function Get-Disk {[pscustomobject]@{Number=4;BusType='NVMe'}}
+function Get-Partition {[pscustomobject]@{DiskNumber=4;AccessPaths=@('vol')}}
 $script:mockDrives=@()
 function Add-VMHardDiskDrive($Path,$ControllerLocation){$script:mockDrives+=[pscustomobject]@{Path=$Path;ControllerType='SCSI';ControllerNumber=0;ControllerLocation=$ControllerLocation}}
 function Get-VMHardDiskDrive {$script:mockDrives}
@@ -123,8 +126,11 @@ function Get-VMHardDiskDrive {$script:mockDrives}
 		}
 	}
 	out, err = runProvider(t, stubs, "storage.inspect", map[string]any{"paths": []string{osRoot, dataRoot}, "records": []map[string]any{{"id": 201, "directory": dir, "dataLocation": dataRoot}}})
-	var storage struct{ Used, DataUsed map[string]int }
-	if err != nil || json.Unmarshal(out, &storage) != nil || storage.Used["201"] != 4 || storage.DataUsed["201"] != 4 {
+	var storage struct {
+		Used, DataUsed map[string]int
+		Locations      []StorageLocation
+	}
+	if err != nil || json.Unmarshal(out, &storage) != nil || storage.Used["201"] != 4 || storage.DataUsed["201"] != 4 || len(storage.Locations) != 2 || !storage.Locations[0].SolidState {
 		t.Fatalf("usage: %s %v", out, err)
 	}
 	marker := filepath.Join(other, ".openqz-owner.json")
@@ -148,6 +154,31 @@ function Get-VMHardDiskDrive {$script:mockDrives}
 		if _, err = os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("directory not cleaned: %s %v", path, err)
 		}
+	}
+}
+
+func TestNativeCopyStandaloneSystemImage(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "openqz-3-201")
+	image := filepath.Join(root, "source.vhdx")
+	contents := bytes.Repeat([]byte("disk-image"), 510001)
+	if err := os.WriteFile(image, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runProvider(t, mockCreate+`
+function Set-VMProcessor($Count){$created|Add-Member ProcessorCount $Count}
+function Get-VMFirmware {}
+`, "instance.create", map[string]any{
+		"hostId": 3, "instanceId": 201, "location": root, "directory": dir, "image": image, "reportProgress": true,
+		"binding": Binding{Disks: []DiskBinding{{Role: "system", Slot: Slot{Controller: "SCSI"}}}},
+		"config":  CreateParams{Name: "new-vm", Generation: 1, CPU: 1, MemoryBytes: 1 << 30, SystemBytes: 32 << 20},
+	})
+	if err != nil || !bytes.Contains(out, []byte("OQZ:copy 0 5100010")) || !bytes.Contains(out, []byte("OQZ:attach")) {
+		t.Fatalf("copy: %s %v", out, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "system.vhdx"))
+	if err != nil || !bytes.Equal(got, contents) {
+		t.Fatalf("invalid copy: length %d: %v", len(got), err)
 	}
 }
 

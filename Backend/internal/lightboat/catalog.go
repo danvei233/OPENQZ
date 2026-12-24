@@ -158,7 +158,7 @@ func (s *Service) discover(ctx context.Context, lines map[string]row, cpu, memor
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			v.images, v.err = s.core.ManagedTemplates(ctx, v.host, v.node.Type, "")
+			v.images, v.err = s.core.ManagedTemplates(ctx, v.host, v.node.Type)
 		})
 	}
 	wg.Wait()

@@ -16,6 +16,47 @@ type placementPlatform struct {
 	callsByAction map[string]map[string]any
 }
 
+func TestRemovedDirectoriesDrainUntilLastDiskIsDeleted(t *testing.T) {
+	s, _ := provisionFixture(t)
+	ctx := t.Context()
+	pool := s.Config.StoragePools[0]
+	old, next := pool.Locations[0], pool.Locations[1]
+	data := t.TempDir()
+	rows := []instanceRecord{
+		{HostID: s.HostID(), ID: 900, State: "ready", PoolID: 8, Location: old, Bytes: 12 << 30, DataPoolID: 9, DataLocation: data, DataBytes: 4 << 30},
+		{HostID: s.HostID(), ID: 901, State: "retained", PoolID: 8, Location: old, Bytes: 5 << 30},
+	}
+	if err := s.Ledger.db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	pool.Locations = []string{next}
+	pool.LimitBytes = 33 << 30
+	s.Config.StoragePools = []StoragePool{pool}
+	check := func(count int, available uint64) {
+		t.Helper()
+		locations, err := s.storageLocations(ctx)
+		if err != nil || len(locations) != count || locations[0].Available != available {
+			t.Fatalf("lost an active disk or its pool charge: %+v %v", locations, err)
+		}
+		for _, row := range locations[1:] {
+			if row.Provisionable == nil || *row.Provisionable || row.Available != 0 {
+				t.Fatalf("removed path offers capacity: %+v", row)
+			}
+		}
+		system, _, err := s.chooseStorage(locations, CreateParams{SystemBytes: 10 << 30})
+		if err != nil || system.Path != next {
+			t.Fatalf("wrong placement: %v %v", system, err)
+		}
+	}
+	check(3, 20<<30)
+	for idx, id := range []int{900, 901} {
+		if err := s.Ledger.db.Model(&instanceRecord{}).Where("id = ?", id).Update("state", "deleted").Error; err != nil {
+			t.Fatal(err)
+		}
+		check(2-idx, []uint64{28 << 30, 33 << 30}[idx])
+	}
+}
+
 func (p placementPlatform) Execute(ctx context.Context, action string, input any) (json.RawMessage, error) {
 	if m, ok := input.(map[string]any); ok {
 		p.callsByAction[action] = m
@@ -129,6 +170,25 @@ func TestMultiSourcePlacementBreaksQuotaTies(t *testing.T) {
 		system, data, err := s.chooseStorage(rows, CreateParams{SystemBytes: 10 << 30, DataBytes: 10 << 30})
 		if err != nil || filepath.Base(system.Path) != "idle" || filepath.Base(data.Path) != "idle" {
 			t.Errorf("pve=%t: %+v %q %v", pve, system, data.Path, err)
+		}
+	}
+}
+
+func TestSystemPlacementPrefersFastEligibleSource(t *testing.T) {
+	s := Service{Config: Config{StoragePools: []StoragePool{{ID: 8, Kind: "system"}, {ID: 9, Kind: "data"}}}}
+	rows := []StorageLocation{
+		{Kind: "system", PoolID: 8, Path: "raid", Available: 140, Free: 160, Device: "a"},
+		{Kind: "system", PoolID: 8, Path: "nvme", Available: 100, Free: 120, Device: "b", SolidState: true},
+		{Kind: "system", PoolID: 7, Path: "other", Available: 500, Free: 500, Device: "c", SolidState: true},
+		{Kind: "data", PoolID: 9, Path: "data", Available: 100, Free: 120, Device: "b"},
+	}
+	for _, tc := range []struct {
+		size uint64
+		want string
+	}{{40, "nvme"}, {90, "raid"}, {101, "raid"}} {
+		os, data, err := s.chooseStorage(rows, CreateParams{StoragePoolID: 8, SystemBytes: tc.size, DataBytes: 40})
+		if err != nil || os.Path != tc.want || data.Path != "data" {
+			t.Fatalf("size %d: got %q, %q, %v", tc.size, os.Path, data.Path, err)
 		}
 	}
 }

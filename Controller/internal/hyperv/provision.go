@@ -208,7 +208,11 @@ func (s *Service) reserveDiskGrowth(ctx context.Context, b Binding, diskID host.
 	}
 	for _, location := range locations {
 		if location.PoolID == poolID && strings.EqualFold(filepath.Clean(location.Path), filepath.Clean(path)) {
-			if location.Error != "" || location.Available < delta {
+			available := location.Available
+			if location.Draining {
+				available = location.growth
+			}
+			if location.Error != "" || available < delta {
 				return domain.ErrStorageGrowth
 			}
 			updates := map[string]any{"bytes": row.Bytes + delta}
@@ -222,6 +226,9 @@ func (s *Service) reserveDiskGrowth(ctx context.Context, b Binding, diskID host.
 }
 
 type StorageLocation struct {
+	Draining      bool `json:"draining,omitempty"`
+	growth        uint64
+	SolidState    bool    `json:"solidState,omitempty"`
 	Device        string  `json:"device,omitempty"`
 	Kind          string  `json:"kind,omitempty"`
 	LimitBytes    uint64  `json:"limitBytes,omitempty"`
@@ -275,6 +282,13 @@ func (s *Service) storageLocations(ctx context.Context) ([]StorageLocation, erro
 			active = append(active, row)
 		}
 	}
+	draining, err := drainingPaths(s.Config.StoragePools, active)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range draining {
+		paths = append(paths, d.Path)
+	}
 	raw, err := s.Platform.Execute(ctx, "storage.inspect", map[string]any{"paths": paths, "records": active})
 	if err != nil {
 		return nil, err
@@ -301,7 +315,20 @@ func (s *Service) storageLocations(ctx context.Context) ([]StorageLocation, erro
 		}
 	}
 	out := []StorageLocation{}
-	for _, pool := range s.Config.StoragePools {
+	byID := make(map[host.ID]StoragePool, len(s.Config.StoragePools))
+	pools := append([]StoragePool(nil), s.Config.StoragePools...)
+	for _, pool := range pools {
+		byID[pool.ID] = pool
+	}
+	for _, d := range draining {
+		pool, ok := byID[d.PoolID]
+		if !ok {
+			pool = StoragePool{ID: d.PoolID, Kind: d.Kind, Name: d.PoolName}
+		}
+		pool.Locations = []string{d.Path}
+		pools = append(pools, pool)
+	}
+	for idx, pool := range pools {
 		for _, path := range pool.Locations {
 			location := StorageLocation{Path: path, PoolID: pool.ID, PoolName: pool.Name, Error: "storage location returned no observation"}
 			for _, entry := range observed.Locations {
@@ -312,7 +339,8 @@ func (s *Service) storageLocations(ctx context.Context) ([]StorageLocation, erro
 				}
 			}
 			location.Kind, location.Device, location.LimitBytes = pool.Kind, location.Volume, pool.LimitBytes
-			provisionable := pool.Kind == "" || pool.Kind == "system"
+			location.Draining = idx >= len(s.Config.StoragePools)
+			provisionable := !location.Draining && (pool.Kind == "" || pool.Kind == "system")
 			location.Provisionable = &provisionable
 			location.Allocated = locationAllocated[strings.ToLower(filepath.Clean(path))]
 			location.Reserved = volumeReserved[location.Volume]
@@ -324,6 +352,14 @@ func (s *Service) storageLocations(ctx context.Context) ([]StorageLocation, erro
 			if location.Error != "" {
 				location.Available = 0
 			}
+			if location.Draining {
+				// A retired directory can only grow its existing disks within
+				// the original pool's headroom. Never offer it to the scheduler.
+				if _, ok := byID[pool.ID]; ok {
+					location.growth = location.Available
+				}
+				location.Available = 0
+			}
 			out = append(out, location)
 		}
 	}
@@ -333,6 +369,11 @@ func (s *Service) storageLocations(ctx context.Context) ([]StorageLocation, erro
 func (s *Service) chooseStorage(locations []StorageLocation, p CreateParams) (StorageLocation, StorageLocation, error) {
 	sort.SliceStable(locations, func(i, j int) bool {
 		a, b := locations[i], locations[j]
+		// System images are full copies. Prefer a known SSD to a larger
+		// slow volume. The fit checks below still apply to both disks.
+		if a.SolidState != b.SolidState {
+			return a.SolidState
+		}
 		// A shared volume or a pool-wide quota often caps several sources
 		// at exactly the same availability. Spread commitments in that case.
 		if a.Available == b.Available {
@@ -355,7 +396,7 @@ func (s *Service) chooseStorage(locations []StorageLocation, p CreateParams) (St
 	}
 	foundSystem := false
 	for _, system := range locations {
-		if system.Kind != "" && system.Kind != "system" || system.Provisionable != nil && !*system.Provisionable {
+		if system.Draining || system.Kind != "" && system.Kind != "system" || system.Provisionable != nil && !*system.Provisionable {
 			continue
 		}
 		if system.Error != "" || system.Available < required || p.StoragePoolID != 0 && p.StoragePoolID != system.PoolID {
@@ -366,7 +407,7 @@ func (s *Service) chooseStorage(locations []StorageLocation, p CreateParams) (St
 		}
 		foundSystem = true
 		for _, data := range locations {
-			if data.Kind != "data" || data.Error != "" || data.Available < p.DataBytes {
+			if data.Draining || data.Kind != "data" || data.Error != "" || data.Available < p.DataBytes {
 				continue
 			}
 			if system.Device != "" && system.Device == data.Device {
@@ -521,6 +562,7 @@ func (s *Service) create(ctx context.Context, r Request) (any, error) {
 	}
 	wait, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
+	reportProvision(ctx, "guest", 0, 0)
 	for {
 		v, e := status.Status(wait, b)
 		if e == nil && v.State == host.GuestOnline {
@@ -533,6 +575,7 @@ func (s *Service) create(ctx context.Context, r Request) (any, error) {
 		}
 	}
 	if in.Password != "" {
+		reportProvision(ctx, "password", 0, 0)
 		user := "root"
 		if p.GuestOS == "windows" {
 			user = "Administrator"
@@ -542,6 +585,7 @@ func (s *Service) create(ctx context.Context, r Request) (any, error) {
 		}
 	}
 	if net := in.Network; net != nil {
+		reportProvision(ctx, "network", 0, 0)
 		if _, err = s.guestAction(ctx, b, Request{Action: "network.apply", Params: marshal(map[string]any{"attachmentId": p.AttachmentID, "cidr": net.CIDR, "gateway": net.Gateway, "dns": net.DNS})}); err != nil {
 			return nil, fmt.Errorf("虚拟机已创建，网络初始化失败: %w", err)
 		}
@@ -712,7 +756,7 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 					return nil, err
 				}
 			}
-			if _, err = s.reinstall(ctx, binding, r, p.MediaID, mediaRef); err != nil {
+			if _, err = s.reinstall(ctx, binding, r, p.MediaID, mediaRef, p.GuestOS); err != nil {
 				return nil, err
 			}
 			if _, err = s.Platform.Execute(ctx, "power", map[string]any{"vmId": binding.VMID, "action": "start"}); err != nil {
@@ -740,6 +784,10 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 	}
 	payload := record.storageParams()
 	payload["binding"], payload["config"], payload["image"], payload["iso"] = binding, p, image, iso
+	reportProvision(ctx, "disks", 0, 0)
+	if s.Config.VSOCK == nil {
+		payload["reportProgress"] = true
+	}
 	result, nativeErr := s.Platform.Execute(ctx, "instance.create", payload)
 	if nativeErr != nil {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

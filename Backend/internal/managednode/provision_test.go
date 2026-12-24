@@ -51,6 +51,53 @@ func TestReinstallRequiresGuestIdentityBeforeMutating(t *testing.T) {
 
 type rebuildHub struct{ provisionHub }
 
+type pendingCreateHub struct {
+	rebuildHub
+	receipt  hostcontrol.Task
+	progress string
+}
+
+func (h *pendingCreateHub) TaskByKey(_ context.Context, host int64, key string) (hostcontrol.Task, error) {
+	if host != 1 || key != requestKey(1, 32929, "instance.create", "create-key") {
+		return hostcontrol.Task{}, hostcontrol.ErrMissing
+	}
+	return h.receipt, nil
+}
+
+func (h *pendingCreateHub) Query(_ context.Context, host int64, op hostwire.Operation) (hostwire.Outcome, error) {
+	if host != 1 || op.Action != "task.get" || op.LookupTaskID != 752 {
+		return hostwire.Outcome{}, errors.New("catalog changed while provisioning")
+	}
+	return hostwire.Outcome{State: "succeeded", Result: json.RawMessage(h.progress)}, nil
+}
+
+func TestCreateResumesReceiptWithoutCatalogOrResubmit(t *testing.T) {
+	h := &pendingCreateHub{receipt: hostcontrol.Task{ID: 752, HostID: 1, InstanceID: 32929, Action: "instance.create", State: "running"},
+		progress: `{"id":752,"instanceId":32929,"state":"running","progress":{"stage":"copy","done":536870912,"total":1073741824}}`}
+	c := Client{Hub: h}
+	vm := master.Instance{Name: "vm-test", ControllerHostID: 1, ControllerInstanceID: 32929}
+	run := func() (master.NodeResult, error) {
+		return c.ExecuteManagedProvision(t.Context(), master.Node{Type: "hyperv"}, vm, master.Operation{Action: "create", TaskID: "create-key", Password: "test"})
+	}
+	if _, err := run(); err == nil || !strings.Contains(err.Error(), "50%") || !strings.Contains(err.Error(), "752") {
+		t.Fatalf("expected actual copy progress, got %v", err)
+	}
+	h.progress = `{"id":752,"instanceId":22,"state":"running","progress":{"stage":"copy","done":1,"total":2}}`
+	if _, err := run(); err == nil || strings.Contains(err.Error(), "50%") {
+		t.Fatalf("foreign progress: %v", err)
+	}
+	h.receipt.State = "succeeded"
+	h.receipt.Result = json.RawMessage(`{"name":"vm-test","guid":"verified","state":"Running"}`)
+	if result, err := run(); err != nil || result.State != "running" || len(h.operations) != 0 {
+		t.Fatalf("receipt not consumed: %+v %v", result, err)
+	}
+	h.receipt.State = "failed"
+	h.receipt.Error = "disk full"
+	if _, err := run(); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("lost failure: %v", err)
+	}
+}
+
 func (h *rebuildHub) Query(ctx context.Context, id int64, op hostwire.Operation) (hostwire.Outcome, error) {
 	switch op.Action {
 	case "media.list":
@@ -167,5 +214,107 @@ func TestReinstallWaitsForGuestBeforeInitializing(t *testing.T) {
 	var started interface{ MutationStarted() bool }
 	if !errors.Is(err, domain.ErrGuestRestarting) || !errors.As(err, &started) || !started.MutationStarted() || len(hub.operations) != 3 {
 		t.Fatalf("unexpected guest wait: %v, %+v", err, hub.operations)
+	}
+}
+
+type crossOSHub struct {
+	provisionHub
+	legacy bool
+	static bool
+	vm     string
+	guest  string
+}
+
+func (h *crossOSHub) Query(ctx context.Context, id int64, op hostwire.Operation) (hostwire.Outcome, error) {
+	var result string
+	switch op.Action {
+	case "media.list":
+		result = `{"items":[
+			{"id":4,"ref":"image-4","kind":"image","name":"ubuntu-guest.vhdx","guestOs":"linux","generation":1,"virtualSize":32212254720,"systemId":"ubuntu","displayName":"Ubuntu","osType":"ubuntu"},
+			{"id":5,"ref":"image-5","kind":"image","name":"win-guest.vhdx","guestOs":"windows","generation":1,"virtualSize":42949672960,"systemId":"win","displayName":"Windows"}
+		]}`
+	case "capabilities":
+		if h.legacy {
+			return h.provisionHub.Query(ctx, id, op)
+		}
+		result = `{"guest-bootstrap.v1":{"identityInjection":true,"crossOSReinstall":true}}`
+	case "get":
+		result = h.vm
+	case "instance.records":
+		result = `[{"hostId":1,"id":2,"state":"ready"}]`
+		if h.static {
+			result = `[{"hostId":1,"id":3,"state":"ready"},{"hostId":1,"id":2,"state":"failed"}]`
+		}
+	case "guest.status":
+		result = `{"state":"online","environment":{"os":"` + h.guest + `"}}`
+	default:
+		return h.provisionHub.Query(ctx, id, op)
+	}
+	return hostwire.Outcome{State: "succeeded", Result: json.RawMessage(result)}, nil
+}
+
+func TestReinstallAcrossGuestOS(t *testing.T) {
+	const vm = `{"generation":1,"disks":[{"role":"data","size":1073741824},{"role":"system","size":42949672960}],"nics":[{"id":7,"mac":"001122334455"}]}`
+	for _, tc := range []struct {
+		from, image, to, guest, username string
+	}{
+		{"windows", "ubuntu-guest.vhdx", "ubuntu", "linux", "root"},
+		{"ubuntu", "win-guest.vhdx", "windows", "windows", "Administrator"},
+	} {
+		t.Run(tc.from+"-to-"+tc.to, func(t *testing.T) {
+			hub := &crossOSHub{vm: vm, guest: tc.guest}
+			client := Client{Hub: hub}
+			instance := master.Instance{ControllerHostID: 1, ControllerInstanceID: 2, OSType: tc.from, Network: map[string]any{
+				"eth1": map[string]any{"ip": "192.168.9.9", "netmask": "255.255.255.0", "mac": "00:11:22:33:44:55"},
+			}}
+			op := master.Operation{Action: "reinstall", TaskID: "task", OS: tc.image, OSType: tc.to, Password: "password123"}
+			result, err := client.ExecuteManagedProvision(t.Context(), master.Node{Type: "hyperv"}, instance, op)
+			if err != nil || result.State != "running" || len(hub.operations) != 5 {
+				t.Fatalf("state=%q, stages=%d, err=%v", result.State, len(hub.operations), err)
+			}
+			var disk struct{ GuestOS string }
+			var account struct{ Username string }
+			if json.Unmarshal(hub.operations[1].Params, &disk) != nil || disk.GuestOS != tc.guest ||
+				json.Unmarshal(hub.operations[3].Params, &account) != nil || account.Username != tc.username ||
+				hub.operations[4].Action != "network.apply" {
+				t.Fatalf("wrong target: disk=%+v account=%+v", disk, account)
+			}
+		})
+	}
+}
+
+func TestReinstallPreflightAndGuestTransition(t *testing.T) {
+	for _, tc := range []struct {
+		name, vm, want string
+	}{
+		{"legacy", "", "升级控制器"},
+		{"generation", `{"generation":2}`, "代次"},
+		{"snapshot chain", `{"generation":1,"disks":[{"role":"system","size":42949672960,"parent":"base.vhdx"}]}`, "差分盘"},
+		{"no system disk", `{"generation":1,"disks":[{"role":"data","size":85899345920}]}`, "系统盘容量"},
+		{"too small", `{"generation":1,"disks":[{"role":"system","size":32212254720},{"role":"data","size":85899345920}]}`, "扩容系统盘"},
+		{"wrong image group", "", "系统类型不匹配"},
+		{"static", `{"generation":1,"disks":[{"role":"system","size":42949672960}]}`, "托管记录"},
+		{"stale guest", `{"generation":1,"disks":[{"role":"system","size":42949672960}]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := &crossOSHub{vm: tc.vm, legacy: tc.name == "legacy", static: tc.name == "static", guest: "linux"}
+			client := Client{Hub: hub}
+			instance := master.Instance{ControllerHostID: 1, ControllerInstanceID: 2, OSType: "ubuntu"}
+			op := master.Operation{Action: "reinstall", TaskID: "task", OS: "win-guest.vhdx", OSType: "windows", Password: "password123"}
+			if tc.name == "wrong image group" {
+				op.OS, op.OSType = "ubuntu-guest.vhdx", "debian"
+			}
+			_, err := client.ExecuteManagedProvision(t.Context(), master.Node{Type: "hyperv"}, instance, op)
+			if tc.name == "stale guest" {
+				if !errors.Is(err, domain.ErrGuestRestarting) || len(hub.operations) != 3 {
+					t.Fatalf("initialized the old guest: %v, stages=%d", err, len(hub.operations))
+				}
+				return
+			}
+			var failure nodeError
+			if !errors.As(err, &failure) || !failure.Rejected() || failure.MutationStarted() || !strings.Contains(err.Error(), tc.want) || len(hub.operations) != 0 {
+				t.Fatalf("unexpected preflight: %v, stages=%d", err, len(hub.operations))
+			}
+		})
 	}
 }

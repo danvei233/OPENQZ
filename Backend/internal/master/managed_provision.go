@@ -68,12 +68,25 @@ func (s *Service) reconcileManagedProvisions(ctx context.Context) error {
 			instance.State = task.PreviousState
 			op.OS, op.OSType = instance.OS, instance.OSType
 		}
+		login, err := s.reinstallLoginPort(ctx, instance, task)
+		if err != nil {
+			if err := repo.UpdateManagedProvisionProgress(ctx, task.ID, "等待核对系统登录端口映射", s.Now().UTC()); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := repo.MarkManagedTaskStarted(ctx, task.ID, s.Now().UTC()); err != nil {
 			return err
 		}
 		attempt, cancel := context.WithTimeout(ctx, 35*time.Second)
 		result, opErr := executor.ExecuteManagedProvision(attempt, node, instance, op)
 		task.Observed = result.Observed
+		if login != nil && opErr == nil && !result.Pending {
+			opErr = s.node.(managedLoginPortClient).UpdateLoginPort(attempt, node, instance, op.TaskID, login.Previous, login.DestinationPort)
+			if opErr == nil {
+				task.ReinstallLoginRule = login
+			}
+		}
 		cancel()
 		if opErr == nil && !result.Pending {
 			state := result.State
@@ -102,9 +115,11 @@ func (s *Service) reconcileManagedProvisions(ctx context.Context) error {
 					}
 				}
 				if task.Action == "reinstall" {
-					state = "reinstall_failed"
 					var started interface{ MutationStarted() bool }
 					task.ReleaseReinstallQuota = !errors.As(opErr, &started) || !started.MutationStarted()
+					if !task.ReleaseReinstallQuota {
+						state = "reinstall_failed"
+					}
 				}
 				if err := s.repo.Finish(ctx, task, "failed", state, nodeTaskDiagnostic("节点操作未完成", opErr), s.Now().UTC()); err != nil && !errors.Is(err, ErrConflict) {
 					return err

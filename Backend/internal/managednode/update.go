@@ -10,9 +10,10 @@ import (
 )
 
 type observedDisk struct {
-	ID   int64  `json:"id"`
-	Role string `json:"role"`
-	Size uint64 `json:"size"`
+	ID     int64  `json:"id"`
+	Role   string `json:"role"`
+	Size   uint64 `json:"size"`
+	Parent string `json:"parent"`
 }
 
 func bandwidthBits(value any) (uint64, error) {

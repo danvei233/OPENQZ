@@ -4,6 +4,31 @@ import { expect, it, vi } from 'vitest'
 
 import TasksPage from '../src/pages/TasksPage.vue'
 
+it('shows elapsed time for a live provision and replaces it with the final duration', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.setSystemTime(new Date('2026-12-24T15:49:15Z'))
+  const row = { id: 32933, action: 'create', createdAt: '2026-12-24T15:44:15Z' }
+  const api = {
+    tasks: vi.fn().mockResolvedValueOnce([{ ...row, state: 'pending', message: '正在复制系统盘 40%' }]).mockResolvedValue([{ ...row, state: 'succeeded', updatedAt: '2026-12-24T23:57:22+08:00' }]),
+  }
+  const view = mount(TasksPage, { props: { api, active: true, permissions: ['tasks.read'] } })
+  try {
+    await flushPromises()
+    expect(view.get('tbody').text()).toContain('已等待 5分00秒')
+    expect(view.get('tbody').text()).toContain('正在复制系统盘 40%')
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    expect(view.get('tbody').text()).toContain('耗时 13分07秒')
+    expect(view.get('tbody').text()).not.toContain('正在复制')
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(api.tasks).toHaveBeenCalledTimes(2)
+  }
+  finally {
+    view.unmount()
+    vi.useRealTimers()
+  }
+})
+
 it('matches task host names across ID formats and never displays the host IDs', async () => {
   const api = {
     instances: vi.fn().mockResolvedValue([{ id: 4242, name: '主机东' }]),

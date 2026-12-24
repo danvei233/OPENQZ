@@ -49,6 +49,7 @@ type Ledger struct {
 	enrollMu    sync.Mutex
 	natMu       sync.Mutex
 	background  sync.Map // instance ID -> completion of an in-flight reconciliation
+	progress    sync.Map // task ID -> latest provisionProgress, only while running
 }
 
 func OpenLedger(db *gorm.DB, c Config) (*Ledger, error) {
@@ -115,19 +116,24 @@ func (l *Ledger) resources(ctx context.Context, kind string, scope host.ID) ([]i
 }
 
 type taskStatus struct {
-	ID         host.ID         `json:"id"`
-	InstanceID host.ID         `json:"instanceId"`
-	State      string          `json:"state"`
-	Result     json.RawMessage `json:"result,omitempty"`
-	Error      string          `json:"error,omitempty"`
-	StartedAt  time.Time       `json:"startedAt"`
-	FinishedAt *time.Time      `json:"finishedAt,omitempty"`
+	Progress   *provisionProgress `json:"progress,omitempty"`
+	ID         host.ID            `json:"id"`
+	InstanceID host.ID            `json:"instanceId"`
+	State      string             `json:"state"`
+	Result     json.RawMessage    `json:"result,omitempty"`
+	Error      string             `json:"error,omitempty"`
+	StartedAt  time.Time          `json:"startedAt"`
+	FinishedAt *time.Time         `json:"finishedAt,omitempty"`
 }
 
 func (l *Ledger) status(ctx context.Context, id host.ID) (taskStatus, error) {
 	var row task
 	err := l.db.WithContext(ctx).Where("host_id=? AND id=?", l.hostID, id).Take(&row).Error
 	s := taskStatus{ID: row.ID, InstanceID: row.InstanceID, State: "running", Error: row.Failure, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt}
+	if v, ok := l.progress.Load(id); ok && row.FinishedAt == nil {
+		p := v.(provisionProgress)
+		s.Progress = &p
+	}
 	if row.FinishedAt != nil {
 		s.State = "succeeded"
 		if row.Failure != "" {

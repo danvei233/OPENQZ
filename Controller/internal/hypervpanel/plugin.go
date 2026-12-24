@@ -44,25 +44,26 @@ type plugin struct {
 type routerSettings = ikuai.StoredConfig
 
 type settings struct {
-	MediaOwners         map[string]string    `json:"mediaOwners,omitempty"`
-	BackupRoot          string               `json:"backupRoot"`
-	SnapshotConsistency string               `json:"snapshotConsistency"`
-	RescueIP            string               `json:"rescueIp"`
-	NATInterface        string               `json:"natInterface"`
-	ForwardPortStart    uint16               `json:"forwardPortStart"`
-	ForwardPortEnd      uint16               `json:"forwardPortEnd"`
-	VsockPortStart      uint16               `json:"vsockPortStart"`
-	VsockPortEnd        uint16               `json:"vsockPortEnd"`
-	VsockRemoteOnly     bool                 `json:"vsockRemoteOnly"`
-	ForwardAddress      string               `json:"forwardAddress"`
-	MediaRoots          []string             `json:"mediaRoots"`
-	Instances           string               `json:"instances"`
-	CPU                 string               `json:"cpu"`
-	MemoryBytes         string               `json:"memoryBytes"`
-	Networks            []hyperv.HostNetwork `json:"networks"`
-	StoragePools        []hyperv.StoragePool `json:"storagePools"`
-	Router              routerSettings       `json:"router"`
-	HasPassword         bool                 `json:"hasPassword"`
+	MediaOwners         map[string]string     `json:"mediaOwners,omitempty"`
+	BackupRoot          string                `json:"backupRoot"`
+	SnapshotConsistency string                `json:"snapshotConsistency"`
+	RescueIP            string                `json:"rescueIp"`
+	NATInterface        string                `json:"natInterface"`
+	ForwardPortStart    uint16                `json:"forwardPortStart"`
+	ForwardPortEnd      uint16                `json:"forwardPortEnd"`
+	VsockPortStart      uint16                `json:"vsockPortStart"`
+	VsockPortEnd        uint16                `json:"vsockPortEnd"`
+	VsockRemoteOnly     bool                  `json:"vsockRemoteOnly"`
+	ForwardAddress      string                `json:"forwardAddress"`
+	MediaRoots          []string              `json:"mediaRoots"`
+	Instances           string                `json:"instances"`
+	CPU                 string                `json:"cpu"`
+	MemoryBytes         string                `json:"memoryBytes"`
+	Networks            []hyperv.HostNetwork  `json:"networks"`
+	StoragePools        []hyperv.StoragePool  `json:"storagePools"`
+	DrainingPaths       []hyperv.DrainingPath `json:"drainingPaths,omitempty"`
+	Router              routerSettings        `json:"router"`
+	HasPassword         bool                  `json:"hasPassword"`
 }
 
 type settingsInput struct {
@@ -304,7 +305,7 @@ func (p *plugin) Call(ctx context.Context, name string, raw json.RawMessage) (js
 		if !ok {
 			return nil, errors.New("unknown settings section")
 		}
-		current, err := p.currentSettings()
+		current, err := p.currentSettings(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -344,7 +345,7 @@ func (p *plugin) Call(ctx context.Context, name string, raw json.RawMessage) (js
 		result["volumes"] = volumes
 		return json.Marshal(result)
 	case "settings":
-		return p.currentSettings()
+		return p.currentSettings(ctx)
 	case "testRouter":
 		input, err := decodeSettings(raw)
 		if err != nil {
@@ -485,7 +486,7 @@ func (p *plugin) persistWithRouter(input settingsInput, config any) (hyperv.Rout
 	return activeRouter, oldRouter != newRouter, nil
 }
 
-func (p *plugin) currentSettings() (json.RawMessage, error) {
+func (p *plugin) currentSettings(ctx context.Context) (json.RawMessage, error) {
 	c, err := hyperv.LoadConfig(p.path)
 	if err != nil {
 		return nil, err
@@ -494,8 +495,13 @@ func (p *plugin) currentSettings() (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	draining, err := p.service.DrainingPaths(ctx, c.StoragePools)
+	if err != nil {
+		return nil, err
+	}
 	return json.Marshal(settings{
-		BackupRoot: c.BackupRoot, RescueIP: c.RescueIP, NATInterface: c.NATInterface,
+		DrainingPaths: draining,
+		BackupRoot:    c.BackupRoot, RescueIP: c.RescueIP, NATInterface: c.NATInterface,
 		SnapshotConsistency: c.SnapshotConsistency,
 		ForwardPortStart:    c.ForwardPortStart, ForwardPortEnd: c.ForwardPortEnd,
 		VsockPortStart: c.VsockPortStart, VsockPortEnd: c.VsockPortEnd,
@@ -561,9 +567,7 @@ func (p *plugin) validateResourceChanges(ctx context.Context, config hyperv.Conf
 	}
 
 	paths := []string{}
-	pools := make(map[host.ID]hyperv.StoragePool, len(config.StoragePools))
 	for _, pool := range config.StoragePools {
-		pools[pool.ID] = pool
 		paths = append(paths, pool.Locations...)
 	}
 	if len(paths) > 0 {
@@ -586,49 +590,8 @@ func (p *plugin) validateResourceChanges(ctx context.Context, config hyperv.Conf
 			}
 		}
 	}
-	if p.service.Ledger == nil {
-		return nil
-	}
-	raw, err := p.service.Execute(ctx, hyperv.Request{Action: "instance.records"})
-	if err != nil {
-		return fmt.Errorf("检查存储池占用: %w", err)
-	}
-	var records []struct {
-		State        string  `json:"state"`
-		PoolID       host.ID `json:"poolId"`
-		Location     string  `json:"location"`
-		DataPoolID   host.ID `json:"dataPoolId"`
-		DataLocation string  `json:"dataLocation"`
-	}
-	if err := json.Unmarshal(raw, &records); err != nil {
-		return fmt.Errorf("解析存储池占用: %w", err)
-	}
-	check := func(id host.ID, location, state string) error {
-		pool, exists := pools[id]
-		if !exists {
-			return fmt.Errorf("存储池 %d 仍被状态为 %s 的实例占用", id, state)
-		}
-		for _, path := range pool.Locations {
-			if strings.EqualFold(filepath.Clean(path), filepath.Clean(location)) {
-				return nil
-			}
-		}
-		return fmt.Errorf("存储目录 %q 仍被状态为 %s 的实例占用", location, state)
-	}
-	for _, record := range records {
-		if record.State == "deleted" {
-			continue
-		}
-		if err := check(record.PoolID, record.Location, record.State); err != nil {
-			return err
-		}
-		if record.DataPoolID != 0 {
-			if err := check(record.DataPoolID, record.DataLocation, record.State); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	_, err := p.service.DrainingPaths(ctx, config.StoragePools)
+	return err
 }
 
 func marshalJSON(value any) json.RawMessage {

@@ -15,6 +15,7 @@ import (
 )
 
 type input struct {
+	reinstall                      *hyperv.ReinstallPlan
 	PreviousPath                   string
 	VMID                           string
 	VMIDs                          []string
