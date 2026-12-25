@@ -102,10 +102,21 @@ func TestDeleteAwaitsOnlyAcknowledgedTask(t *testing.T) {
 	}
 }
 
+func TestPortLimitWithoutHardwareChangeWhileRunning(t *testing.T) {
+	hub := &recordingHub{queryBody: json.RawMessage(`{"state":"Running","cpu":2,"memory":2147483648}`)}
+	c := Client{Hub: hub}
+	i := master.Instance{CPU: 2, MemoryMB: 2048, DiskGB: 50, State: "running"}
+	limit := 8
+	result, err := c.updateInstance(t.Context(), 1, 2, i, master.Operation{CPU: 2, MemoryMB: 2048, DiskGB: 50, PortLimit: &limit})
+	if err != nil || len(hub.submits) > 0 || result.State != "running" {
+		t.Fatalf("unnecessary hardware mutation: %+v %v %v", result, err, hub.submits)
+	}
+}
+
 func TestDeleteUsesBoundInstanceAndReleasesOwnedResources(t *testing.T) {
 	hub := &recordingHub{}
 	client := &Client{Hub: hub}
-	instance := master.Instance{ID: "1409", State: "stopped", ControllerHostID: 100, ControllerInstanceID: 1}
+	instance := master.Instance{ID: "1409", State: "stopped", ControllerHostID: 100, ControllerInstanceID: 1, ControllerVMID: "imported-guid", Network: map[string]any{"_qz_hyperv_origin": "imported-guid"}}
 	_, err := client.Execute(context.Background(), master.Node{}, instance, master.Operation{Action: "delete", TaskID: "2024"})
 	if err != nil {
 		t.Fatal(err)
@@ -114,11 +125,12 @@ func TestDeleteUsesBoundInstanceAndReleasesOwnedResources(t *testing.T) {
 		t.Fatalf("unexpected dispatch %+v", hub.submits)
 	}
 	var params struct {
-		DeleteStorage bool `json:"deleteStorage"`
-		DeleteBackups bool `json:"deleteBackups"`
-		Force         bool `json:"force"`
+		DeleteStorage bool   `json:"deleteStorage"`
+		VMID          string `json:"vmId"`
+		DeleteBackups bool   `json:"deleteBackups"`
+		Force         bool   `json:"force"`
 	}
-	if err := json.Unmarshal(hub.submits[0].Params, &params); err != nil || !params.DeleteStorage || !params.DeleteBackups || !params.Force {
+	if err := json.Unmarshal(hub.submits[0].Params, &params); err != nil || !params.DeleteStorage || !params.DeleteBackups || !params.Force || params.VMID != instance.ControllerVMID {
 		t.Fatalf("invalid delete parameters %+v, %v", params, err)
 	}
 }

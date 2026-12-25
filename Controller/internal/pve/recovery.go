@@ -31,6 +31,14 @@ func (p *Provider) localDisk(m Machine, volume string) (string, error) {
 	return path, nil
 }
 
+func (p *Provider) configuredMachine(m Machine) bool {
+	return slices.ContainsFunc(p.cfg.Machines, func(original Machine) bool {
+		// The installed OS may already have changed since enrollment.
+		original.OS = m.OS
+		return original == m
+	})
+}
+
 func (p *Provider) ReinstallDisk(ctx context.Context, plan hyperv.ReinstallPlan) (any, error) {
 	m, ok := p.machine(plan.Binding.VMID)
 	if !ok || m.ID != plan.Binding.ID || m.OS != plan.Binding.GuestOS || plan.Commit == nil {
@@ -39,7 +47,9 @@ func (p *Provider) ReinstallDisk(ctx context.Context, plan hyperv.ReinstallPlan)
 	if plan.GuestOS != "windows" && plan.GuestOS != "linux" || !p.cfg.allowsTemplate(plan.Path) || !strings.HasSuffix(plan.Path, "-guest.qcow2") {
 		return nil, domain.ErrPVEMedia
 	}
-	if plan.GuestOS != m.OS {
+	// For configured imports cold() validates UUID/CID, locked system slot,
+	// volume ownership and geometry. Only dynamic VMs also own a reservation.
+	if plan.GuestOS != m.OS && !p.configuredMachine(m) {
 		var r reservation
 		if p.db == nil || p.db.WithContext(ctx).Where("id=? AND deleted=?", m.ID, false).Take(&r).Error != nil || r.Machine != m {
 			return nil, domain.ErrPVEIdentity
@@ -221,15 +231,17 @@ func (p *Provider) installImage(ctx context.Context, m Machine, plan hyperv.Rein
 		if after.text("lock") != "backup" || after.text(m.System) != locked.text(m.System) || fmt.Sprint(after["localtime"]) != local {
 			return nil, domain.ErrPVEState
 		}
-		update = func(tx *gorm.DB) error {
-			res := tx.Model(&reservation{}).Where("id=? AND uuid=? AND os=? AND deleted=?", m.ID, m.UUID, m.OS, false).Update("os", plan.GuestOS)
-			if res.Error != nil {
-				return res.Error
+		if !p.configuredMachine(m) {
+			update = func(tx *gorm.DB) error {
+				res := tx.Model(&reservation{}).Where("id=? AND uuid=? AND os=? AND deleted=?", m.ID, m.UUID, m.OS, false).Update("os", plan.GuestOS)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected != 1 {
+					return domain.ErrPVEIdentity
+				}
+				return nil
 			}
-			if res.RowsAffected != 1 {
-				return domain.ErrPVEIdentity
-			}
-			return nil
 		}
 	}
 	if err = os.Rename(tmp, dst); err != nil {

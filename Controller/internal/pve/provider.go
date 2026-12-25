@@ -179,6 +179,10 @@ type entry struct {
 }
 
 func New(ctx context.Context, c Config, hostID host.ID, run Runner) (*Provider, hyperv.Config, error) {
+	return NewWithLedger(ctx, c, hostID, run, nil)
+}
+
+func NewWithLedger(ctx context.Context, c Config, hostID host.ID, run Runner, db *gorm.DB) (*Provider, hyperv.Config, error) {
 	conf := hyperv.Config{HostID: hostID, Limits: c.Limits, VSOCK: map[string]string{}}
 	if e := c.validate(); e != nil {
 		return nil, conf, e
@@ -218,6 +222,16 @@ func New(ctx context.Context, c Config, hostID host.ID, run Runner) (*Provider, 
 	}
 	p.cfg.StoragePools = conf.StoragePools
 	for _, vm := range c.Machines {
+		guestOS, removed, err := hyperv.ImportedBindingState(ctx, db, hostID, vm.ID, vm.UUID)
+		if err != nil {
+			return nil, conf, err
+		}
+		if removed {
+			continue
+		}
+		if guestOS != "" {
+			vm.OS = guestOS
+		}
 		p.machines[vm.UUID] = vm
 		conf.VSOCK[vm.UUID] = fmt.Sprint(vm.CID)
 		config, e := p.config(ctx, vm)

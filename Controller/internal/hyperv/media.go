@@ -421,6 +421,10 @@ func (r contextReader) Read(b []byte) (int, error) {
 	return r.Reader.Read(b)
 }
 
+type diskReinstaller interface {
+	ReinstallDisk(context.Context, ReinstallPlan) (any, error)
+}
+
 // ReinstallPlan lets PVE keep the VM locked until the disk, native reservation
 // and Guest binding agree. Commit runs only after native readback succeeds.
 type ReinstallPlan struct {
@@ -478,19 +482,28 @@ func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.I
 		return nil, domain.ErrTemplateMismatch
 	}
 	changed := b.GuestOS != item.GuestOS
-	var record instanceRecord
+	var record *instanceRecord
 	db := s.Ledger.db.WithContext(ctx)
 	if changed {
-		// Configured imports have no writable managed OS binding.
-		if _, err := s.Config.binding(b.ID); err == nil || (b.GuestOS != "linux" && b.GuestOS != "windows") {
+		if b.GuestOS != "linux" && b.GuestOS != "windows" {
 			return nil, domain.ErrGuestBinding
 		}
-		if err := db.Where("host_id=? AND id=? AND state=?", s.Config.HostID, b.ID, "ready").Take(&record).Error; err != nil {
-			return nil, err
-		}
-		var active Binding
-		if json.Unmarshal([]byte(record.Binding), &active) != nil || !reflect.DeepEqual(active, b) {
-			return nil, domain.ErrGuestBindingMismatch
+		if _, err := s.Config.binding(b.ID); err == nil {
+			if expectedOS == "" {
+				return nil, domain.ErrGuestBinding
+			}
+			if err := s.checkImportReinstall(db, b, vm); err != nil {
+				return nil, err
+			}
+		} else {
+			record = &instanceRecord{}
+			if err := db.Where("host_id=? AND id=? AND state=?", s.Config.HostID, b.ID, "ready").Take(record).Error; err != nil {
+				return nil, err
+			}
+			var active Binding
+			if json.Unmarshal([]byte(record.Binding), &active) != nil || !reflect.DeepEqual(active, b) {
+				return nil, domain.ErrGuestBindingMismatch
+			}
 		}
 	}
 	var existing guestEnrollment
@@ -505,9 +518,7 @@ func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.I
 		return s.commitReinstall(ctx, record, b, item.GuestOS, peer, update)
 	}
 	if s.Config.VSOCK != nil {
-		provider, ok := s.Platform.(interface {
-			ReinstallDisk(context.Context, ReinstallPlan) (any, error)
-		})
+		provider, ok := s.Platform.(diskReinstaller)
 		if !ok {
 			return nil, domain.ErrPVEPlatform
 		}
@@ -516,7 +527,9 @@ func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.I
 	payload := map[string]any{"generation": item.Generation, "size": prev.Size}
 	if changed {
 		payload["guestOs"] = item.GuestOS
-		payload["owner"] = record.storageParams()
+		if record != nil {
+			payload["owner"] = record.storageParams()
+		}
 	}
 	result, err := s.replaceVHD(ctx, b, r, prev, item.path, payload)
 	if err != nil {
@@ -533,15 +546,20 @@ func (s *Service) reinstall(ctx context.Context, b Binding, r Request, id host.I
 	return result, nil
 }
 
-func (s *Service) commitReinstall(ctx context.Context, record instanceRecord, b Binding, guestOS, peer string, update func(*gorm.DB) error) error {
+func (s *Service) commitReinstall(ctx context.Context, record *instanceRecord, b Binding, guestOS, peer string, update func(*gorm.DB) error) error {
 	s.Ledger.enrollMu.Lock()
 	defer s.Ledger.enrollMu.Unlock()
 	life, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	return s.Ledger.db.WithContext(life).Transaction(func(tx *gorm.DB) error {
-		if b.GuestOS != guestOS {
+		if b.GuestOS != guestOS && record == nil {
+			row := importedGuestOS{HostID: s.Config.HostID, InstanceID: b.ID, VMID: b.VMID, GuestOS: guestOS}
+			if err := tx.Save(&row).Error; err != nil {
+				return err
+			}
+		} else if b.GuestOS != guestOS {
 			b.GuestOS = guestOS
-			res := tx.Model(&record).Where("state=? AND binding=?", "ready", record.Binding).Update("binding", string(marshal(b)))
+			res := tx.Model(record).Where("state=? AND binding=?", "ready", record.Binding).Update("binding", string(marshal(b)))
 			if res.Error != nil {
 				return res.Error
 			}

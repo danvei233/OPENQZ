@@ -42,7 +42,7 @@ func ActionInfo(name string) (Action, error) {
 		a.Mutation, a.Timeout = true, 4*time.Hour
 	case "firewall.create", "firewall.delete", "web.create", "web.delete", "nat.rescue", "nat.normal":
 		a.Mutation, a.Timeout = true, 90*time.Second
-	case "guest.grow-root", "guest.failover.set":
+	case "guest.grow-root", "guest.activate-data", "guest.failover.set":
 		a.Mutation, a.Timeout = true, 5*time.Minute
 	case "sync-time", "update", "dvd", "boot", "disk.edit", "backup.delete", "network.apply", "network.enabled", "guest.password", "nat.create", "nat.update", "nat.delete":
 		a.Mutation = true

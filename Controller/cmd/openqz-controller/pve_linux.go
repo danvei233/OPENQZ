@@ -57,15 +57,15 @@ func runPVE(parent context.Context, dir, cfg, guestPath string, log func(error),
 	if err != nil || hostname != c.Node {
 		return domain.ErrPVEConfig
 	}
-	driver, conf, err := pve.New(ctx, c, host.ID(id.HostID), pve.Local)
-	if err != nil {
-		return err
-	}
 	db, err := storage.Open(filepath.Join(state, "pve.sqlite"))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	driver, conf, err := pve.NewWithLedger(ctx, c, host.ID(id.HostID), pve.Local, db.DB())
+	if err != nil {
+		return err
+	}
 	if err = driver.Attach(ctx, db.DB()); err != nil {
 		return err
 	}

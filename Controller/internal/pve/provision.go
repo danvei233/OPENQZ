@@ -17,7 +17,8 @@ import (
 	"openqz/domain"
 )
 
-// Only reservations in this node identity's database authorize destruction.
+// Dynamic machines are authorized by reservations. Static imports must match
+// both the node configuration and the disk inventory pinned by the ledger.
 type reservation struct {
 	Machine                `gorm:"embedded"`
 	Store                  string
@@ -80,14 +81,24 @@ type allocation struct {
 	Binding                    hyperv.Binding
 	Force, DeleteStorage       bool
 	KeepReservation            bool
+	ImportedDisks              []hyperv.Disk
+	ImportedName               string
 }
 
 func (p *Provider) provision(ctx context.Context, op string, payload any) (json.RawMessage, error) {
-	if p.db == nil || p.cfg.Provision == nil {
-		return nil, domain.ErrPVEProvision
-	}
 	var q allocation
 	if err := decode(payload, &q); err != nil || q.InstanceID <= 0 {
+		return nil, domain.ErrPVEProvision
+	}
+	if len(q.ImportedDisks) > 0 && (op == "instance.delete.check" || op == "instance.delete") && q.DeleteStorage && !q.KeepReservation {
+		for _, m := range p.cfg.Machines {
+			if m.ID == q.InstanceID && m.UUID == q.VMID {
+				return p.removeMachine(ctx, op, q, reservation{Machine: m}, func() error { return p.checkImported(ctx, m, q) })
+			}
+		}
+		return nil, domain.ErrPVEIdentity
+	}
+	if p.db == nil || p.cfg.Provision == nil {
 		return nil, domain.ErrPVEProvision
 	}
 	db := p.db.WithContext(ctx)
@@ -118,12 +129,61 @@ func (p *Provider) provision(ctx context.Context, op string, payload any) (json.
 	if r.Deleted {
 		return encode(true)
 	}
+	return p.removeMachine(ctx, op, q, r, func() error { return p.checkOwned(ctx, r) })
+}
+
+func (p *Provider) checkImported(ctx context.Context, m Machine, q allocation) error {
+	c, err := p.config(ctx, m)
+	if err != nil {
+		return err
+	}
+	id := strconv.Itoa(m.VMID)
+	seen := 0
+	system := false
+	for k := range c {
+		if strings.HasPrefix(k, "unused") || strings.HasPrefix(k, "efidisk") || strings.HasPrefix(k, "tpmstate") {
+			return domain.ErrPVEDelete
+		}
+		if !diskKey.MatchString(k) || option(c.text(k), "media") == "cdrom" {
+			continue
+		}
+		vol, _, _ := strings.Cut(c.text(k), ",")
+		store, file, ok := strings.Cut(vol, ":")
+		if !ok || store == "" {
+			return domain.ErrPVEDelete
+		}
+		parts := diskFile.FindStringSubmatch(file)
+		if parts == nil || parts[1] != id || parts[2] != id {
+			index, match := strings.CutPrefix(file, "vm-"+id+"-disk-")
+			if _, err := strconv.ParseUint(index, 10, 32); !match || err != nil {
+				return domain.ErrPVEDelete
+			}
+		}
+		for _, disk := range q.ImportedDisks {
+			if disk.Slot == slot(k) && disk.Path == vol {
+				seen++
+				system = system || k == m.System
+				vol = ""
+				break
+			}
+		}
+		if vol != "" {
+			return domain.ErrPVEDelete
+		}
+	}
+	if !system || seen != len(q.ImportedDisks) {
+		return domain.ErrPVEDelete
+	}
+	return nil
+}
+
+func (p *Provider) removeMachine(ctx context.Context, op string, q allocation, r reservation, verify func() error) (json.RawMessage, error) {
 	exists, e := p.exists(ctx, r.VMID)
 	if e != nil {
 		return nil, e
 	}
 	if exists {
-		if e = p.checkOwned(ctx, r); e != nil {
+		if e = verify(); e != nil {
 			return nil, e
 		}
 		vm, e := p.current(ctx, r.Machine)
@@ -133,13 +193,16 @@ func (p *Provider) provision(ctx context.Context, op string, payload any) (json.
 		if vm.State != "Off" && !q.Force {
 			return nil, domain.ErrPVEReconfig
 		}
+		if len(q.ImportedDisks) > 0 && vm.Name != q.ImportedName {
+			return nil, domain.ErrPVEIdentity
+		}
 		if op == "instance.delete" {
 			if vm.State != "Off" {
 				if e = p.qm(ctx, r.Machine, "关机", "stop"); e != nil {
 					return nil, e
 				}
 			}
-			if e = p.checkOwned(ctx, r); e != nil {
+			if e = verify(); e != nil {
 				return nil, e
 			}
 			if p.cfg.BridgeFirewall && !q.KeepReservation {
@@ -151,11 +214,18 @@ func (p *Provider) provision(ctx context.Context, op string, payload any) (json.
 			if e = p.qm(ctx, r.Machine, "删除虚拟机", "destroy"); e != nil {
 				return nil, e
 			}
+			if present, err := p.exists(ctx, r.VMID); err != nil {
+				return nil, err
+			} else if present {
+				return nil, domain.ErrPVEDelete
+			}
 		}
 	}
 	if op == "instance.delete" && !q.KeepReservation {
-		if e = db.Model(&reservation{}).Where("id=? AND uuid=?", r.ID, r.UUID).Update("deleted", true).Error; e != nil {
-			return nil, e
+		if len(q.ImportedDisks) == 0 {
+			if e = p.db.WithContext(ctx).Model(&reservation{}).Where("id=? AND uuid=?", r.ID, r.UUID).Update("deleted", true).Error; e != nil {
+				return nil, e
+			}
 		}
 		p.mu.Lock()
 		delete(p.machines, r.UUID)
@@ -248,8 +318,8 @@ func (p *Provider) reserve(ctx context.Context, q allocation, system, data strin
 	p.mu.Unlock()
 	return r, nil
 }
-func (p *Provider) create(ctx context.Context, q allocation, r reservation) (hyperv.Observed, error) {
-	var zero hyperv.Observed
+func (p *Provider) create(ctx context.Context, q allocation, r reservation) (hyperv.Creation, error) {
+	var zero hyperv.Creation
 	spec := p.cfg.Provision
 	v := q.Config
 	if !token.MatchString(v.Name) || v.SystemBytes%(1<<30) != 0 || v.DataBytes%(1<<30) != 0 || len(q.Binding.NICs) > 32 {
@@ -343,18 +413,30 @@ func (p *Provider) create(ctx context.Context, q allocation, r reservation) (hyp
 		return zero, e
 	}
 	for _, d := range vm.Disks {
-		if d.Role != "system" {
-			continue
-		}
-		if d.Size < v.SystemBytes {
+		if d.Role == "system" && d.Size < v.SystemBytes {
 			if e = p.qm(ctx, r.Machine, "扩展模板磁盘", "resize", "scsi0", fmt.Sprintf("%dG", v.SystemBytes>>30)); e != nil {
 				return zero, e
 			}
-			return p.current(ctx, r.Machine)
-		}
-		if d.Size == v.SystemBytes {
-			return vm, nil
+			vm, e = p.current(ctx, r.Machine)
+			if e != nil {
+				return zero, e
+			}
+			break
 		}
 	}
-	return zero, domain.ErrPVEStorage
+	created := hyperv.Creation{Observed: vm}
+	freshData := !present && v.GuestOS == "windows" && v.DataBytes > 0
+	var systemOK bool
+	for _, d := range vm.Disks {
+		if d.Role == "system" {
+			systemOK = d.Size == v.SystemBytes
+		}
+		if freshData && d.Slot == (hyperv.Slot{Controller: "SCSI", Location: 1}) && d.Size == v.DataBytes {
+			created.CreatedDataPath = d.Path
+		}
+	}
+	if !systemOK || (freshData && created.CreatedDataPath == "") {
+		return zero, domain.ErrPVEStorage
+	}
+	return created, nil
 }

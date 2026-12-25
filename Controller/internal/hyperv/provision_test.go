@@ -47,6 +47,28 @@ func TestFailedLaunchChargesOnlyUnallocatedRemainder(t *testing.T) {
 	}
 }
 
+func TestHostProbePreservesHyperVStartupMemory(t *testing.T) {
+	for _, mib := range []int{22540, 0, -1} {
+		s, platform := provisionFixture(t)
+		platform.host = map[string]uint64{"memory": 64 << 30, "freeMemory": 32 << 30}
+		if mib >= 0 {
+			platform.host["hypervAvailableMemory"] = uint64(mib) << 20
+		}
+		raw, diagnostic := s.HostProbe(t.Context())
+		var result struct {
+			FreeMemory            uint64
+			HyperVAvailableMemory *uint64
+		}
+		if diagnostic != "" || json.Unmarshal(raw, &result) != nil || result.FreeMemory != 32<<30 {
+			t.Fatalf("unexpected probe: %s %s", raw, diagnostic)
+		}
+		got := result.HyperVAvailableMemory
+		if mib < 0 && got != nil || mib >= 0 && (got == nil || *got != uint64(mib)<<20) {
+			t.Errorf("startup memory %d MiB lost in probe: %s", mib, raw)
+		}
+	}
+}
+
 func TestCreateStartupMemoryBeforeReservation(t *testing.T) {
 	for _, tc := range []struct {
 		name               string

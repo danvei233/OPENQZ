@@ -14,6 +14,14 @@ import (
 )
 
 func TestManagedReinstallKeepsSizeAndCommitsGuestOSUnderLock(t *testing.T) {
+	testReinstall(t, false)
+}
+
+func TestImportedReinstallKeepsSizeAndCommitsGuestOSUnderLock(t *testing.T) {
+	testReinstall(t, true)
+}
+
+func testReinstall(t *testing.T, imported bool) {
 	ctx := t.Context()
 	node := testStorageNode(t)
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -38,6 +46,12 @@ func TestManagedReinstallKeepsSizeAndCommitsGuestOSUnderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := r.Machine
+	if imported {
+		if err = p.db.Delete(&r).Error; err != nil {
+			t.Fatal(err)
+		}
+		p.cfg.Machines = []Machine{m}
+	}
 	node.config = config{"description": "openqz-" + m.UUID, "smbios1": "uuid=" + m.UUID, "args": "-device vhost-vsock-pci,guest-cid=" + p.resolveCID(m.UUID), "digest": "digest",
 		"scsi0": "large:201/vm-201-disk-0.qcow2,size=40G"}
 	dst := filepath.Join(node.dirs["large"], "images", "201", "vm-201-disk-0.qcow2")
@@ -58,8 +72,14 @@ func TestManagedReinstallKeepsSizeAndCommitsGuestOSUnderLock(t *testing.T) {
 			t.Fatal("released lock before committing Guest binding")
 		}
 		return p.db.Transaction(func(tx *gorm.DB) error {
-			if err := update(tx); err != nil {
-				return err
+			if imported {
+				if update != nil {
+					t.Fatal("static binding must not update dynamic reservations")
+				}
+			} else {
+				if err := update(tx); err != nil {
+					return err
+				}
 			}
 			if fail {
 				return domain.ErrGuestBinding
@@ -112,7 +132,7 @@ func TestManagedReinstallKeepsSizeAndCommitsGuestOSUnderLock(t *testing.T) {
 		got, err := os.ReadFile(dst)
 		current, _ := p.machine(m.UUID)
 		var saved reservation
-		if err != nil || string(got) != want || !resized || p.db.Take(&saved).Error != nil || saved.OS != want || current.OS != want ||
+		if err != nil || string(got) != want || !resized || !imported && (p.db.Take(&saved).Error != nil || saved.OS != want) || current.OS != want ||
 			node.config.text("lock") != "" || (node.config.text("localtime") == "1") != (want == "windows") {
 			t.Fatalf("disk=%s resized=%v DB=%s runtime=%s config=%v err=%v", got, resized, saved.OS, current.OS, node.config, err)
 		}

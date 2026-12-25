@@ -134,6 +134,16 @@ func (s *Service) guestAction(ctx context.Context, b Binding, r Request) (any, e
 		return nil, domain.ErrGuestBinding
 	}
 	switch r.Action {
+	case "guest.activate-data":
+		p, err := params[struct {
+			VolumeID  host.ID
+			SizeBytes uint64
+		}](r.Params)
+		if err != nil {
+			return nil, err
+		}
+		// A remote request may only mount an existing Windows volume.
+		return s.activateWindowsData(ctx, b, p.VolumeID, p.SizeBytes, "")
 	case "guest.grow-root":
 		script := linuxGrowRoot
 		if b.GuestOS == "windows" {

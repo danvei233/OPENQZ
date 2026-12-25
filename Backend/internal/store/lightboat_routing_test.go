@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -24,13 +25,87 @@ type routingHub struct {
 	second  string
 	noPool  int64
 	free    map[int64]int
+	startup map[int64]int
+	live    map[int64]int
 }
 
 func (h *routingHub) Sample(_ context.Context, id int64, _ bool) (*hostwire.Sample, error) {
 	if h.free == nil {
 		return nil, nil
 	}
-	return &hostwire.Sample{At: time.Now(), Host: []byte(fmt.Sprintf(`{"memory":68719476736,"freeMemory":%d,"logicalCPU":64,"cpuUse":10}`, int64(h.free[id])<<30))}, nil
+	data := map[string]int64{"memory": 64 << 30, "freeMemory": int64(h.free[id]) << 30, "logicalCPU": 64, "cpuUse": 10}
+	if mib, ok := h.startup[id]; ok {
+		data["hypervAvailableMemory"] = int64(mib) << 20
+	}
+	raw, err := json.Marshal(data)
+	return &hostwire.Sample{At: time.Now(), Host: raw}, err
+}
+
+func TestLightboatManagedStartupMemory(t *testing.T) {
+	ctx := t.Context()
+	h := &routingHub{media: debianMedia, free: map[int64]int{1: 48, 2: 32}, startup: map[int64]int{1: 22540, 2: 24576}}
+	db, svc := routingFixture(t, h)
+	f := orderForm("Debian 12.5")
+	f.Set("memory", "24")
+	if _, err := svc.Execute(ctx, "create_host", f); !errors.Is(err, master.ErrConflict) || !strings.Contains(err.Error(), "24576 MiB") {
+		t.Fatalf("insufficient managed host must not use legacy: %v", err)
+	}
+	var count int64
+	if err := db.db.Model(&instanceRow{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("unexpected instances: %d %v", count, err)
+	}
+	if err := db.db.Create(&managedHost{ID: 2, NodeID: 32, LineID: 41, Platform: "hyperv", Name: "another", PublicKey: "second"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, policy := range []string{"resources", "count"} {
+		if err := db.SaveResource(ctx, "lines", "41", map[string]any{"name": "test", "schedulePolicy": policy}, false); err != nil {
+			t.Fatal(err)
+		}
+		f.Set("host_name", policy)
+		res, err := svc.Execute(ctx, "create_host", f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vm, err := svc.Instance(ctx, url.Values{"host_id": {fmt.Sprint(res.(map[string]any)["host_id"])}})
+		if err != nil || vm.ControllerHostID != 2 || vm.MemoryMB != 24576 {
+			t.Fatalf("%s: host %d, memory %d: %v", policy, vm.ControllerHostID, vm.MemoryMB, err)
+		}
+	}
+}
+
+func TestManagedCreateChecksStartupMemoryBeforeAllocation(t *testing.T) {
+	ctx := t.Context()
+	h := &routingHub{media: debianMedia, free: map[int64]int{1: 48}, live: map[int64]int{1: 22540}}
+	db, _ := routingFixture(t, h)
+	svc := master.New(db, &managednode.Client{Hub: h})
+	vm := master.Instance{Name: "manual", NodeID: "31", ControllerHostID: 1, StoragePoolID: 6, NetworkID: 11,
+		CPU: 4, MemoryMB: 24576, OS: "debian12.5-guest.vhdx", OSType: "debian"}
+	task, err := svc.CreateWithNetworkAllocation(ctx, vm, "system-password", "panel-password", master.NetworkAllocation{Mode: "nat"})
+	if !errors.Is(err, master.ErrConflict) || !strings.Contains(err.Error(), "22540 MiB") || !strings.Contains(err.Error(), "24576 MiB") || task.ID != "" {
+		t.Fatalf("want startup shortage before dispatch, got task %q, err=%v", task.ID, err)
+	}
+	var count int64
+	if err := db.db.Model(&instanceRow{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("unexpected instances: %d %v", count, err)
+	}
+}
+
+func TestLightboatRechecksStartupMemoryOnOlderController(t *testing.T) {
+	ctx := t.Context()
+	h := &routingHub{media: debianMedia, free: map[int64]int{1: 48, 2: 32}, live: map[int64]int{1: 0, 2: 24576}}
+	db, svc := routingFixture(t, h)
+	if err := db.db.Create(&managedHost{ID: 2, NodeID: 32, LineID: 41, Platform: "hyperv", Name: "another", PublicKey: "second"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	f := orderForm("Debian 12.5")
+	f.Set("memory", "24")
+	if _, err := svc.Execute(ctx, "create_host", f); err != nil {
+		t.Fatal(err)
+	}
+	var rows []instanceRow
+	if err := db.db.Find(&rows).Error; err != nil || len(rows) != 1 || rows[0].ControllerHostID != 2 {
+		t.Fatalf("expected one allocation on host 2, got %d instances: %v", len(rows), err)
+	}
 }
 
 func TestLightboatManagedResourcePreference(t *testing.T) {
@@ -72,6 +147,13 @@ func TestLightboatManagedResourcePreference(t *testing.T) {
 }
 
 func (h *routingHub) Query(ctx context.Context, host int64, op hostwire.Operation) (hostwire.Outcome, error) {
+	if mib, ok := h.live[host]; ok && op.Action == "host" {
+		var params struct{ Refresh bool }
+		if json.Unmarshal(op.Params, &params) == nil && params.Refresh {
+			data := fmt.Sprintf(`{"memory":68719476736,"freeMemory":%d,"hypervAvailableMemory":%d}`, int64(h.free[host])<<30, int64(mib)<<20)
+			return hostwire.Outcome{State: "succeeded", Result: []byte(data)}, nil
+		}
+	}
 	if op.Action == "media.list" {
 		if h.offline {
 			return hostwire.Outcome{}, errors.New("offline")
@@ -415,6 +497,27 @@ func TestLightboatManagedDefaultLineOnly(t *testing.T) {
 	rows, err := svc.Execute(t.Context(), "mirror_image", url.Values{"line_id": {"41"}})
 	if err != nil || len(rows.([]map[string]any)) != 2 {
 		t.Fatalf("unplaced host claimed a legacy line: %v %v", rows, err)
+	}
+}
+
+func TestLightboatDiskReinstallAndNetworkContract(t *testing.T) {
+	_, svc := routingFixture(t, &routingHub{media: debianMedia})
+	f := orderForm("1039")
+	f.Set("os_size", "50")
+	f.Set("max_reinstall_num", "7")
+	f.Set("ipnum", "0")
+	data, err := svc.Execute(t.Context(), "create_host", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := svc.Instance(t.Context(), url.Values{"host_id": {fmt.Sprint(data.(map[string]any)["host_id"])}})
+	if err != nil || fmt.Sprint(master.InstanceConfiguration(vm.Network)["os_size"]) != "50" || vm.ReinstallLimit == nil || *vm.ReinstallLimit != 7 {
+		t.Fatalf("lost disk size or daily reinstall quota: %v %v %v", master.InstanceConfiguration(vm.Network)["os_size"], vm.ReinstallLimit, err)
+	}
+	f.Set("host_name", "public-request")
+	f.Set("ipnum", "1")
+	if _, err = svc.Execute(t.Context(), "create_host", f); err == nil || !strings.Contains(err.Error(), "公网") {
+		t.Fatalf("public order silently switched to NAT: %v", err)
 	}
 }
 

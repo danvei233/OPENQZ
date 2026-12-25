@@ -61,6 +61,34 @@ try {
      $item=$item.Parent
    }
  }
+ # A static import has no OpenQZ allocation directory. Recheck the exact
+ # attachments on both preflight and execution; never recurse into the folder.
+ function CheckImportedVM($p) {
+   $id=[guid]$p.vmId
+   $machine=Get-VM -ErrorAction Stop | Where-Object {$_.Id -eq $id}
+   $disks=@($p.importedDisks)
+   if(!$disks.Count -or !$p.importedName){throw 'Missing imported disk inventory'}
+   if(!$machine){
+     foreach($d in $disks){
+       if(Test-Path -LiteralPath $d.path){throw 'Imported VM missing but a disk still exists; verify disk ownership'}
+     }
+     return
+   }
+   if($machine.Name -ne $p.importedName){throw 'Imported VM name changed'}
+   if(Get-VMSnapshot -VM $machine -ErrorAction Stop){throw 'Imported VM has checkpoints; merge them before removal'}
+   $all=@(Get-VMHardDiskDrive -VMName '*' -ErrorAction Stop)
+   if(@($all|Where-Object {$_.VMId -eq $id}).Count -ne $disks.Count){throw 'Imported disk count changed'}
+   foreach($d in $disks){
+     $file=[IO.Path]::GetFullPath($d.path)
+     $owners=@($all|Where-Object {$_.Path -and [IO.Path]::GetFullPath($_.Path) -eq $file})
+     if($owners.Count -ne 1 -or $owners[0].VMId -ne $id -or [string]$owners[0].ControllerType -ne $d.controller -or $owners[0].ControllerNumber -ne $d.number -or $owners[0].ControllerLocation -ne $d.location){throw 'Imported disk is shared or its attachment changed'}
+     NoLinks ([IO.Path]::GetDirectoryName($file))
+     NoLinks $file
+     $vhd=Get-VHD -Path $file -ErrorAction Stop
+     if(!$vhd -or $vhd.ParentPath){throw 'Imported disk has an unresolved parent'}
+   }
+   return $machine
+ }
  function ResourceRoot($p,$create,$data=$false) {
    $path=if($data){$p.dataLocation}else{$p.location}
    if($data -and -not $path){return $null}
@@ -323,6 +351,7 @@ try {
    $machine|Set-VM -Notes ("OpenQZ/"+$p.hostId+"/"+$p.instanceId) -AutomaticCheckpointsEnabled $false|Out-Null
    $machine|Set-VMProcessor -Count $c.cpu|Out-Null
    $machine|Set-VMMemory -DynamicMemoryEnabled $false -StartupBytes ([uint64]$c.memoryBytes)|Out-Null
+   $createdDataPath=$null
    foreach($binding in $p.binding.disks){
      $size=if($binding.role -eq 'system'){[uint64]$c.systemBytes}else{[uint64]$c.dataBytes}
      $diskRoot=if($binding.role -eq 'data' -and $dataRoot){$dataRoot}else{$root}
@@ -353,7 +382,10 @@ try {
          }
          ReportStage 'attach'
          Move-Item -LiteralPath $copy -Destination $diskPath -Force
-       } else {New-VHD -Path $diskPath -SizeBytes $size -Dynamic|Out-Null}
+       } else {
+         New-VHD -Path $diskPath -SizeBytes $size -Dynamic|Out-Null
+         if($binding.role -eq 'data' -and $c.guestOs -eq 'windows'){$createdDataPath=$diskPath}
+       }
      }
      $vhd=Get-VHD -Path $diskPath
      if($vhd.Size -gt $size){throw 'Recorded disk size exceeds the creation request'}
@@ -407,7 +439,9 @@ try {
    if($c.start){ReportStage 'boot';$machine|Start-VM|Out-Null}
    $actual=Get-VM -Id $machine.Id
    if($actual.ProcessorCount -ne $c.cpu -or $actual.MemoryStartup -ne $c.memoryBytes -or ($c.start -and $actual.State -ne 'Running')){throw 'Created VM configuration readback differs'}
-   VMInfo $actual
+   $created=VMInfo $actual
+   if($createdDataPath){$created|Add-Member -NotePropertyName createdDataPath -NotePropertyValue $createdDataPath}
+   $created
    } catch {
      $failure=$_
      if($newVM -and $root.created){
@@ -420,23 +454,33 @@ try {
    }
   }
   {$_ -in @('instance.delete.check','instance.delete')} {
-   $root=ResourceRoot $p $false
-   $machine=OwnedVM $root $p.vmId
+   if($p.importedDisks){
+     $machine=CheckImportedVM $p
+   }else{
+     $root=ResourceRoot $p $false
+     $machine=OwnedVM $root $p.vmId
+   }
    if($machine -and $machine.State -ne 'Off' -and -not $p.force){throw "VM must be off before deletion; state: $($machine.State)"}
-   if($p.deleteStorage){
+   if($p.deleteStorage -and !$p.importedDisks){
      $dataRoot=ResourceRoot $p $false $true
      CheckOwnedStorage $root $dataRoot $machine
    }
    if($req.op -eq 'instance.delete'){
      if($machine){
        if($machine.State -ne 'Off'){$machine|Stop-VM -TurnOff -Confirm:$false|Out-Null}
+       if($p.importedDisks){$machine=CheckImportedVM $p}
        $machine|Remove-VM -Force|Out-Null
        if(Get-VM -Id $machine.Id -ErrorAction SilentlyContinue){throw 'Deleted VM is still registered'}
+       if($p.importedDisks -and $p.deleteStorage){
+         foreach($disk in $p.importedDisks){
+           Remove-Item -LiteralPath $disk.path -Force -ErrorAction Stop
+         }
+       }
      }
      $group="OpenQZ/"+$p.hostId+"/"+$p.instanceId
      $rules=@(Get-NetFirewallRule -ErrorAction Stop|Where-Object{$_.Group -ceq $group})
      $rules|Remove-NetFirewallRule -ErrorAction Stop
-     if($p.deleteStorage){RemoveOwnedStorage $root $dataRoot}
+     if($p.deleteStorage -and !$p.importedDisks){RemoveOwnedStorage $root $dataRoot}
    }
    [pscustomobject]@{removed=($req.op -eq 'instance.delete');storageDeleted=[bool]$p.deleteStorage}
   }

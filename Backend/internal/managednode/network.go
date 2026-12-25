@@ -47,6 +47,20 @@ func (c *Client) applyNetwork(ctx context.Context, node master.Node, instance ma
 	if err := c.call(ctx, hostID, instanceID, "get", "", nil, &observed); err != nil {
 		return master.NodeResult{}, err
 	}
+	changes, err := networkChanges(node, instance, observed)
+	if err != nil {
+		return master.NodeResult{}, err
+	}
+	for _, change := range changes {
+		key := op.TaskID + "/" + strconv.FormatInt(change["attachmentId"].(int64), 10)
+		if err := c.call(ctx, hostID, instanceID, "network.apply", key, change, nil); err != nil {
+			return master.NodeResult{}, err
+		}
+	}
+	return master.NodeResult{State: instance.State}, nil
+}
+
+func networkChanges(node master.Node, instance master.Instance, observed observation) ([]map[string]any, error) {
 	var changes []map[string]any
 	for _, key := range []string{"eth1", "eth2"} {
 		nic, _ := instance.Network[key].(map[string]any)
@@ -58,27 +72,27 @@ func (c *Client) applyNetwork(ctx context.Context, node master.Node, instance ma
 		maskText, _ := nic["netmask"].(string)
 		mask := net.ParseIP(maskText).To4()
 		if err != nil || !address.Is4() || mask == nil {
-			return master.NodeResult{}, failure("实例网络地址或掩码无效: " + key)
+			return nil, failure("实例网络地址或掩码无效: " + key)
 		}
 		ones, bits := net.IPMask(mask).Size()
 		if bits != 32 || ones == 0 {
-			return master.NodeResult{}, failure("实例网络掩码无效: " + key)
+			return nil, failure("实例网络掩码无效: " + key)
 		}
 		mac, _ := nic["mac"].(string)
 		var attachmentID int64
 		for _, enrolled := range observed.NICs {
 			if (normalizedMAC(mac) != "" && normalizedMAC(mac) == normalizedMAC(enrolled.MAC)) || (mac == "" && managedNIC(instance) == enrolled.ID && enrolled.ID > 0) {
 				if enrolled.Role != "" && ((key == "eth2" && enrolled.Role != "vpc") || (key == "eth1" && enrolled.Role == "vpc")) {
-					return master.NodeResult{}, failure("实例网卡角色与分配地址不匹配: " + key + " / " + enrolled.Role)
+					return nil, failure("实例网卡角色与分配地址不匹配: " + key + " / " + enrolled.Role)
 				}
 				if attachmentID != 0 {
-					return master.NodeResult{}, failure("实例网卡 MAC 存在重复绑定: " + key)
+					return nil, failure("实例网卡 MAC 存在重复绑定: " + key)
 				}
 				attachmentID = enrolled.ID
 			}
 		}
 		if attachmentID <= 0 {
-			return master.NodeResult{}, failure("实例网卡 MAC 与宿主机绑定不匹配: " + key)
+			return nil, failure("实例网卡 MAC 与宿主机绑定不匹配: " + key)
 		}
 		change := map[string]any{"attachmentId": attachmentID, "cidr": fmt.Sprintf("%s/%d", address, ones)}
 		if key == "eth1" {
@@ -98,13 +112,7 @@ func (c *Client) applyNetwork(ctx context.Context, node master.Node, instance ma
 		changes = append(changes, change)
 	}
 	if len(changes) == 0 {
-		return master.NodeResult{}, failure("实例缺少已配置的静态网络地址")
+		return nil, failure("实例缺少已配置的静态网络地址")
 	}
-	for _, change := range changes {
-		key := op.TaskID + "/" + strconv.FormatInt(change["attachmentId"].(int64), 10)
-		if err := c.call(ctx, hostID, instanceID, "network.apply", key, change, nil); err != nil {
-			return master.NodeResult{}, err
-		}
-	}
-	return master.NodeResult{State: instance.State}, nil
+	return changes, nil
 }

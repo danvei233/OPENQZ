@@ -52,8 +52,10 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 	crossOS := strings.EqualFold(instance.OSType, "windows") != strings.EqualFold(op.OSType, "windows")
 	var capabilities struct {
 		GuestBootstrap struct {
-			IdentityInjection bool `json:"identityInjection"`
-			CrossOSReinstall  bool `json:"crossOSReinstall"`
+			IdentityInjection          bool `json:"identityInjection"`
+			CrossOSReinstall           bool `json:"crossOSReinstall"`
+			ConfiguredCrossOSReinstall bool `json:"configuredCrossOSReinstall"`
+			WindowsDataActivation      bool `json:"windowsDataActivation"`
 		} `json:"guest-bootstrap.v1"`
 	}
 	if err := c.call(ctx, hostID, 0, "capabilities", "", nil, &capabilities); err != nil {
@@ -80,10 +82,15 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 	if op.Password == "" {
 		return master.NodeResult{}, failure("重装任务缺少系统密码")
 	}
-	if err := c.checkReinstallDisk(ctx, hostID, instanceID, selected, crossOS); err != nil {
+	var vm reinstallVM
+	if err := c.call(ctx, hostID, instanceID, "get", "", nil, &vm); err != nil {
 		return master.NodeResult{}, err
 	}
-	// A static binding can answer "get" but cannot persist a new Guest OS.
+	data, err := checkReinstallDisk(vm, selected, crossOS)
+	if err != nil {
+		return master.NodeResult{}, err
+	}
+	configureNetwork := instance.Network["eth1"] != nil || managedNIC(instance) != 0
 	if crossOS && (managedOption(instance, "managed_system_id") == 0 || instance.ControllerVMID != "") {
 		var records []struct {
 			HostID, ID int64
@@ -92,15 +99,21 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 		if err := c.call(ctx, hostID, 0, "instance.records", "", nil, &records); err != nil {
 			return master.NodeResult{}, err
 		}
-		ready := false
+		found, ready := false, false
 		for _, record := range records {
-			if record.HostID == hostID && record.ID == instanceID && record.State == "ready" {
-				ready = true
+			if record.HostID == hostID && record.ID == instanceID {
+				found, ready = true, record.State == "ready"
 				break
 			}
 		}
 		if !ready {
-			return master.NodeResult{}, failure("控制器没有可更新的实例托管记录，无法跨系统重装，系统盘未更改")
+			// A failed or deleting reservation is never a configured import.
+			if found || !capabilities.GuestBootstrap.ConfiguredCrossOSReinstall {
+				return master.NodeResult{}, failure("控制器没有可更新的实例托管记录，无法跨系统重装，系统盘未更改")
+			}
+			if err := vm.checkImport(node, instance, configureNetwork); err != nil {
+				return master.NodeResult{}, err
+			}
 		}
 	}
 	diskParams := map[string]any{"mediaId": selected.ID, "mediaRef": selected.Ref}
@@ -142,46 +155,75 @@ func (c *Client) ExecuteManagedProvision(ctx context.Context, node master.Node, 
 	if err := c.call(ctx, hostID, instanceID, "guest.password", op.TaskID+"/reinstall/password", map[string]any{"username": username, "password": op.Password}, nil); err != nil {
 		return master.NodeResult{}, provisionStageError("guest.password", err, true)
 	}
-	if instance.Network["eth1"] == nil && managedNIC(instance) == 0 {
-		return master.NodeResult{State: "running"}, nil
+	if configureNetwork {
+		if _, err := c.applyNetwork(ctx, node, instance, master.Operation{TaskID: op.TaskID + "/reinstall/network"}); err != nil {
+			return master.NodeResult{}, provisionStageError("network.apply", err, true)
+		}
 	}
-	if _, err := c.applyNetwork(ctx, node, instance, master.Operation{TaskID: op.TaskID + "/reinstall/network"}); err != nil {
-		return master.NodeResult{}, provisionStageError("network.apply", err, true)
+	if selected.GuestOS == "windows" && capabilities.GuestBootstrap.WindowsDataActivation && data != nil {
+		target := map[string]any{"volumeId": data.ID, "sizeBytes": data.Size}
+		if err := c.call(ctx, hostID, instanceID, "guest.activate-data", op.TaskID+"/reinstall/data", target, nil); err != nil {
+			return master.NodeResult{}, provisionStageError("guest.activate-data", err, true)
+		}
 	}
 	return master.NodeResult{State: "running"}, nil
 }
 
-func (c *Client) checkReinstallDisk(ctx context.Context, hostID, instanceID int64, selected mediaItem, crossOS bool) error {
-	var vm struct {
-		Generation int
-		Disks      []observedDisk
+type reinstallVM struct {
+	observation
+	Generation int
+}
+
+func (vm reinstallVM) checkImport(node master.Node, instance master.Instance, configureNetwork bool) error {
+	origin, imported := instance.Network["_qz_hyperv_origin"]
+	if instance.ControllerVMID == "" || !strings.EqualFold(instance.ControllerVMID, vm.GUID) ||
+		instance.Name == "" || instance.Name != vm.Name || (imported && origin != instance.ControllerVMID) {
+		return failure("导入实例与宿主机虚拟机绑定不匹配，系统盘未更改")
 	}
-	if err := c.call(ctx, hostID, instanceID, "get", "", nil, &vm); err != nil {
+	seen := map[int64]bool{}
+	for _, d := range vm.Disks {
+		if d.ID <= 0 || seen[d.ID] || (d.Role != "system" && d.Role != "data") || d.Size == 0 || d.Parent != "" {
+			return failure("导入实例磁盘绑定不完整或存在差分盘，系统盘未更改")
+		}
+		seen[d.ID] = true
+	}
+	if configureNetwork {
+		_, err := networkChanges(node, instance, vm.observation)
 		return err
 	}
+	return nil
+}
+
+func checkReinstallDisk(vm reinstallVM, selected mediaItem, crossOS bool) (*observedDisk, error) {
 	if vm.Generation != 0 && vm.Generation != selected.Generation {
-		return failure(fmt.Sprintf("镜像代次 Gen%d 与虚拟机 Gen%d 不匹配，系统盘未更改", selected.Generation, vm.Generation))
+		return nil, failure(fmt.Sprintf("镜像代次 Gen%d 与虚拟机 Gen%d 不匹配，系统盘未更改", selected.Generation, vm.Generation))
 	}
-	var system *observedDisk
+	var system, data *observedDisk
 	for i := range vm.Disks {
+		if d := &vm.Disks[i]; len(vm.Disks) == 2 && d.Role == "data" && d.ID > 0 && d.Size > 0 && d.Parent == "" {
+			data = d
+		}
 		if vm.Disks[i].Role != "system" {
 			continue
 		}
 		if system != nil {
-			return failure("虚拟机系统盘绑定不唯一，系统盘未更改")
+			return nil, failure("虚拟机系统盘绑定不唯一，系统盘未更改")
 		}
 		system = &vm.Disks[i]
 	}
 	if crossOS && (vm.Generation == 0 || system == nil || system.Size == 0) {
-		return failure("未能确认虚拟机代次或系统盘容量，系统盘未更改")
+		return nil, failure("未能确认虚拟机代次或系统盘容量，系统盘未更改")
 	}
 	if system != nil && system.Parent != "" {
-		return failure("系统盘仍有快照或差分盘，请先确认快照已合并，系统盘未更改")
+		return nil, failure("系统盘仍有快照或差分盘，请先确认快照已合并，系统盘未更改")
 	}
 	if system != nil && system.Size > 0 && selected.VirtualSize > system.Size {
-		return failure(fmt.Sprintf("镜像需要 %.1f GiB，当前系统盘仅 %.1f GiB，请先扩容系统盘", float64(selected.VirtualSize)/(1<<30), float64(system.Size)/(1<<30)))
+		return nil, failure(fmt.Sprintf("镜像需要 %.1f GiB，当前系统盘仅 %.1f GiB，请先扩容系统盘", float64(selected.VirtualSize)/(1<<30), float64(system.Size)/(1<<30)))
 	}
-	return nil
+	if system == nil || data == nil || system.ID <= 0 || system.ID == data.ID {
+		return nil, nil
+	}
+	return data, nil
 }
 
 func provisionStageError(stage string, err error, started bool) error {
@@ -354,6 +396,7 @@ func (c *Client) createProgress(ctx context.Context, t hostcontrol.Task) error {
 					"prepare": "正在核对镜像、内存和存储空间", "disks": "正在创建虚拟机和磁盘",
 					"copy": "正在复制系统盘", "convert": "正在转换系统盘", "attach": "正在挂载磁盘和配置网卡",
 					"boot": "正在启动虚拟机", "guest": "已启动，等待 Guest 上线", "password": "正在设置系统密码", "network": "正在配置网络",
+					"data": "正在准备 Windows 数据盘",
 				}[p.Stage]; stage != "" {
 					detail = stage
 				}

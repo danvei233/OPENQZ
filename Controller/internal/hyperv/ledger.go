@@ -53,7 +53,7 @@ type Ledger struct {
 }
 
 func OpenLedger(db *gorm.DB, c Config) (*Ledger, error) {
-	if err := db.AutoMigrate(&identity{}, &task{}, &operationLock{}, &mappingRow{}, &natClaim{}, &instanceRecord{}, &guestEnrollment{}, &FailoverPolicy{}, &webForward{}, &firewallRow{}); err != nil {
+	if err := db.AutoMigrate(&identity{}, &task{}, &operationLock{}, &mappingRow{}, &natClaim{}, &instanceRecord{}, &importedGuestOS{}, &guestEnrollment{}, &FailoverPolicy{}, &webForward{}, &firewallRow{}); err != nil {
 		return nil, err
 	}
 	// Named sites share listeners. Raw TCP reservations are checked alongside

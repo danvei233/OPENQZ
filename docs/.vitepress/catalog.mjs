@@ -23,6 +23,7 @@ export const sections = [
     ['导入轻舟数据库', 'legacy-import'],
     ['逐台接管已有实例', 'adoption'],
     ['对接小黑财务', 'lightboat'],
+    ['轻舟行为差异核对', 'lightboat-compat-audit'],
     ['异步任务接口', 'lightboat-async']
   ]],
   ['开发者指南', [

@@ -270,7 +270,13 @@ func (c *Client) Execute(ctx context.Context, node master.Node, instance master.
 		}
 		action = "instance.delete"
 		deferReceipt = instance.ControllerHostID > 0 && instance.ControllerInstanceID > 0 && op.TaskID != ""
-		params = map[string]any{"deleteStorage": true, "deleteBackups": true, "force": true}
+		opts := map[string]any{"deleteStorage": true, "deleteBackups": true, "force": true}
+		// Existing controllers decode arguments strictly. Supply the extra
+		// identity only for imports, which older versions could not delete.
+		if instance.ControllerVMID != "" && (managedOption(instance, "managed_system_id") == 0 || instance.Network["_qz_hyperv_origin"] == instance.ControllerVMID) {
+			opts["vmId"] = instance.ControllerVMID
+		}
+		params = opts
 	case "start", "unlock", "stop", "restart", "poweroff", "lock":
 		power := map[string]string{"start": "start", "unlock": "start", "stop": "shutdown", "restart": "reboot", "poweroff": "force_off", "lock": "force_off"}[op.Action]
 		params = map[string]any{"action": power}

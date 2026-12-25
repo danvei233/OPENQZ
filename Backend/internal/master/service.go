@@ -632,6 +632,13 @@ func (s *Service) create(ctx context.Context, i Instance, osPassword, panelPassw
 			if err = s.validateManagedImage(ctx, n, i); err != nil {
 				return Task{}, err
 			}
+			if checker, ok := s.node.(interface {
+				CheckStartupMemory(context.Context, int64, int) error
+			}); ok && n.Type == "hyperv" {
+				if err = checker.CheckStartupMemory(ctx, i.ControllerHostID, i.MemoryMB); err != nil {
+					return Task{}, err
+				}
+			}
 			n.AllocationNetwork = policy
 		}
 	}

@@ -4,34 +4,67 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
+
 	hostwire "openqz/host-protocol"
 	"openqz/internal/master"
-	"time"
 )
 
-// BillingHeadroom estimates how many requests of this size fit the latest probe.
-// An absent or stale probe is unknown, not a measurement of zero capacity.
-func (c *Client) BillingHeadroom(ctx context.Context, host int64, cpu, memoryMB int) (float64, bool) {
+type hostResources struct {
+	Memory                uint64
+	FreeMemory            *uint64
+	HyperVAvailableMemory *uint64
+	CPUUse                *float64
+	LogicalCPU            int
+}
+
+// Match the controller's startup check. Zero is a measurement; older hosts
+// may omit the Hyper-V balancer entirely.
+func (p hostResources) startupMemory() *uint64 {
+	available := p.FreeMemory
+	if balancer := p.HyperVAvailableMemory; balancer != nil && (available == nil || *balancer < *available) {
+		available = balancer
+	}
+	return available
+}
+
+func (c *Client) recentResources(ctx context.Context, host int64) hostResources {
 	hub, ok := c.Hub.(interface {
 		Sample(context.Context, int64, bool) (*hostwire.Sample, error)
 	})
 	if !ok {
-		return 0, false
+		return hostResources{}
 	}
 	s, err := hub.Sample(ctx, host, false)
-	if err != nil || s == nil || s.HostError != "" || time.Since(s.At) > 2*time.Minute {
+	var p hostResources
+	if err != nil || s == nil || s.HostError != "" || time.Since(s.At) > 2*time.Minute || json.Unmarshal(s.Host, &p) != nil {
+		return hostResources{}
+	}
+	return p
+}
+
+// CheckStartupMemory rechecks the selected host before allocating an instance
+// and its addresses. The controller remains authoritative at actual VM start.
+func (c *Client) CheckStartupMemory(ctx context.Context, host int64, memoryMB int) error {
+	var p hostResources
+	if err := c.call(ctx, host, 0, "host", "", map[string]bool{"refresh": true}, &p); err != nil || p.startupMemory() == nil {
+		p = c.recentResources(ctx, host)
+	}
+	if available := p.startupMemory(); available != nil && *available < uint64(memoryMB)<<20 {
+		return fmt.Errorf("%w，被控 %d 可用 %d MiB，本次需要 %d MiB。请释放内存或选择其他节点", master.ErrStartupMemoryShortage, host, *available>>20, memoryMB)
+	}
+	return ctx.Err()
+}
+
+// BillingHeadroom estimates how many requests of this size fit the latest probe.
+// An absent or stale probe is unknown, not a measurement of zero capacity.
+func (c *Client) BillingHeadroom(ctx context.Context, host int64, cpu, memoryMB int) (float64, bool) {
+	p := c.recentResources(ctx, host)
+	available := p.startupMemory()
+	if available == nil || p.Memory == 0 || *available > p.Memory {
 		return 0, false
 	}
-	var p struct {
-		Memory     uint64
-		FreeMemory *uint64
-		CPUUse     *float64
-		LogicalCPU int
-	}
-	if json.Unmarshal(s.Host, &p) != nil || p.FreeMemory == nil || p.Memory == 0 || *p.FreeMemory > p.Memory {
-		return 0, false
-	}
-	ram := float64(*p.FreeMemory) / float64(int64(memoryMB)<<20)
+	ram := float64(*available) / float64(int64(memoryMB)<<20)
 	if ram < 1 {
 		return -1, true
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -246,7 +247,7 @@ func (s *Service) discover(ctx context.Context, lines map[string]row, cpu, memor
 	}
 	return out, nil
 }
-func (s *Service) place(ctx context.Context, i *master.Instance, items []candidate, policy string) (string, error) {
+func (s *Service) place(ctx context.Context, i *master.Instance, items []candidate, policy string, ipCount int) (string, error) {
 	legacy, managed, err := s.repo.BillingLoads(ctx)
 	if err != nil {
 		return "", err
@@ -283,13 +284,21 @@ func (s *Service) place(ctx context.Context, i *master.Instance, items []candida
 			continue
 		}
 		mode := "public"
-		if i.PortLimit > 0 || v.node.Options["is_nat"] == true || number(v.node.Options["is_nat"]) == 1 {
+		if ipCount == 0 || ipCount < 0 && (i.PortLimit > 0 || v.node.Options["is_nat"] == true || number(v.node.Options["is_nat"]) == 1) {
 			mode = "nat"
 		}
 		if v.host > 0 {
+			if ipCount > 1 {
+				reason = fmt.Errorf("%w: 新控制器开通时只支持一个公网 IP，本次请求 %d 个", master.ErrConflict, ipCount)
+				continue
+			}
 			pool, network, role, e := s.placement.BillingPlacement(ctx, v.host, mode)
 			if e != nil {
 				reason = e
+				continue
+			}
+			if ipCount >= 0 && role != mode {
+				reason = fmt.Errorf("%w: 被控 %d 的网络与请求不符（ipnum=0 为 NAT，正数为公网 IP）", master.ErrConflict, v.host)
 				continue
 			}
 			stock, e := s.core.ManagedCandidates(ctx, v.node.ID, v.host, network)
@@ -518,17 +527,59 @@ func (s *Service) create(ctx context.Context, f url.Values) (any, error) {
 		limit := number(l["reinstallNum"])
 		i.ReinstallLimit = &limit
 	}
+	// Whmcs.php uses the line default for an empty/zero max_reinstall_num.
+	for _, key := range []string{"max_reinstall_num", "os_size", "ipnum"} {
+		if f.Get(key) == "" {
+			f.Del(key)
+		}
+	}
+	limit, e := integer(f, "max_reinstall_num", 0, 0, 1000)
+	if e != nil {
+		return nil, e
+	}
+	if limit > 0 {
+		i.ReinstallLimit = &limit
+	}
+	osSize, e := integer(f, "os_size", 0, 0, 131072)
+	if e != nil {
+		return nil, e
+	}
+	// Missing ipnum preserves the OpenQZ network auto-selection for callers
+	// that never sent this field. An explicit zero selects a shared address.
+	ipCount, e := integer(f, "ipnum", -1, 0, 4096)
+	if e != nil {
+		return nil, e
+	}
 	lineID, _ := strconv.ParseUint(f.Get("line_id"), 10, 64)
 	lock := &s.orders[lineID%uint64(len(s.orders))]
 	lock.Lock()
 	defer lock.Unlock()
-	mode, e := s.place(ctx, &i, matches, text(l["schedulePolicy"]))
-	if e != nil {
-		return nil, e
-	}
-	i.Configuration = row{"bandwidth": bw, "is_nat": mode == "nat"}
 	pwd := cmp.Or(f.Get("sys_pwd"), "Qz9!"+rand.Text()[:16])
-	t, e := s.core.CreateWithNetworkAllocation(ctx, i, pwd, rand.Text(), master.NetworkAllocation{Mode: mode})
+	var t master.Task
+	for {
+		mode, err := s.place(ctx, &i, matches, text(l["schedulePolicy"]), ipCount)
+		if err != nil {
+			return nil, err
+		}
+		i.Configuration = row{"bandwidth": bw, "is_nat": mode == "nat"}
+		if osSize > 0 {
+			i.Configuration["os_size"] = osSize
+		}
+		allocation := master.NetworkAllocation{Mode: mode}
+		if ipCount > 0 && i.ControllerHostID == 0 {
+			allocation.PublicIPCount = &ipCount
+		}
+		t, e = s.core.CreateWithNetworkAllocation(ctx, i, pwd, rand.Text(), allocation)
+		// A live check can disqualify a host after the last probe. Never
+		// replay a dispatched order or switch from managed to legacy.
+		if t.ID != "" || i.ControllerHostID == 0 || !errors.Is(e, master.ErrStartupMemoryShortage) {
+			break
+		}
+		matches = slices.DeleteFunc(matches, func(v candidate) bool { return v.host == 0 || v.host == i.ControllerHostID })
+		if len(matches) == 0 {
+			break
+		}
+	}
 	receipt, err := task(t, e)
 	if err != nil {
 		if fields, ok := receipt.(row); ok {

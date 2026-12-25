@@ -11,7 +11,7 @@ import { Textarea } from '@/components/ui/textarea'
 
 import { businessId } from '../lib/businessId.mjs'
 import { productPrice } from '../lib/display.js'
-import { capacityShare, nodeCapacity, systemPools } from '../lib/provisioningCapacity.mjs'
+import { capacityShare, nodeCapacity, startupMemory, systemPools } from '../lib/provisioningCapacity.mjs'
 import InstanceConfigurationFields from '../pages/InstanceConfigurationFields.vue'
 import Feedback from './Feedback.vue'
 import ProvisioningNumber from './ProvisioningNumber.vue'
@@ -176,6 +176,7 @@ const overview = computed(() => [
   ['到期时间', showCustomDate.value ? form.value.expiresAt || '待填写' : effectiveDuration.value?.label ?? form.value.expiresAt],
 ])
 const hostResources = ref(null)
+const availableMemory = computed(() => startupMemory(hostResources.value))
 const gib = bytes => Number.isFinite(bytes) ? `${Number((bytes / 2 ** 30).toFixed(2))} GiB` : '—'
 const capacity = computed(() => {
   if (!controllerId.value)
@@ -1013,13 +1014,13 @@ async function save() {
                 </h4>
                 <dl v-if="controllerId && hostResources" class="overview-list mb-3">
                   <div><dt>物理内存</dt><dd>{{ gib(hostResources.memory) }}</dd></div>
-                  <div><dt>当前可用</dt><dd>{{ gib(hostResources.freeMemory) }}</dd></div>
+                  <div><dt>{{ node?.type === 'hyperv' ? '启动可用内存' : '当前可用' }}</dt><dd>{{ gib(availableMemory) }}</dd></div>
                   <div><dt>启动内存合计</dt><dd>{{ gib(hostResources.allocatedMemory) }}</dd></div>
                   <div><dt>其中关机预配</dt><dd>{{ gib(hostResources.offMemory) }}</dd></div>
                   <div><dt>申请后合计</dt><dd>{{ gib(hostResources.allocatedMemory + form.memoryGB * 2 ** 30) }}</dd></div>
                 </dl>
-                <p v-if="controllerId && hostResources?.freeMemory < form.memoryGB * 2 ** 30" class="mb-3 text-sm text-amber-600 dark:text-amber-400">
-                  当前物理可用内存低于本次申请，开机可能失败。
+                <p v-if="controllerId && availableMemory != null && availableMemory < form.memoryGB * 2 ** 30" class="mb-3 text-sm text-amber-600 dark:text-amber-400">
+                  当前启动可用内存低于本次申请，请释放内存或选择其他节点。
                 </p>
                 <div class="usage-grid">
                   <div v-for="item in usage.filter(metric => !controllerId || ['cpu', 'memory'].includes(metric.key))" :key="item.key" :data-metric="item.key" class="usage-item" :title="item.total ? `${item.value} / ${item.total} ${item.unit}` : '宿主机容量暂无数据'">

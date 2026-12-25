@@ -1,6 +1,16 @@
 import { expect, it } from 'vitest'
 
-import { capacityShare, nodeCapacity, systemPools } from '../src/lib/provisioningCapacity.mjs'
+import { capacityShare, nodeCapacity, startupMemory, systemPools } from '../src/lib/provisioningCapacity.mjs'
+
+it('uses the tighter startup memory limit without treating a missing counter as zero', () => {
+  const freeMemory = 32 * 2 ** 30
+  expect(startupMemory({ freeMemory, hypervAvailableMemory: 22540 * 2 ** 20 })).toBe(22540 * 2 ** 20)
+  expect(startupMemory({ freeMemory, hypervAvailableMemory: 48 * 2 ** 30 })).toBe(freeMemory)
+  expect(startupMemory({ freeMemory, hypervAvailableMemory: 0 })).toBe(0)
+  expect(startupMemory({ freeMemory, hypervAvailableMemory: null })).toBe(freeMemory)
+  expect(startupMemory({ freeMemory })).toBe(freeMemory)
+  expect(startupMemory(null)).toBeNull()
+})
 
 it('ranks the best usable directory per system pool and respects explicit roles over labels', () => {
   const rows = [

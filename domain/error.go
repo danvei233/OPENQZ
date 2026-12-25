@@ -10,7 +10,7 @@ import (
 // Use errors.Is for classification. Keep messages separate from wire status codes.
 var (
 	ErrNotFound            = errors.New("找不到对应的记录，请刷新后重试")
-	ErrImportedDeletion    = errors.New("该实例由旧系统导入，缺少新控制器的磁盘归属记录。请核对并接管存储后再删除")
+	ErrImportedDeletion    = errors.New("无法确认导入实例的虚拟机标识或磁盘归属，请核对节点绑定和磁盘挂载")
 	ErrInvalid             = errors.New("请求参数有误，请检查填写的内容")
 	ErrUnauthorized        = errors.New("账号或密码错误，或登录已失效，请重新登录")
 	ErrForbidden           = errors.New("当前账号没有此操作权限")

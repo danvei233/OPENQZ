@@ -9,6 +9,9 @@ import (
 
 const NATNetworkCIDR = "192.168.9.0/24"
 
+// Only returned before any create task or address reservation exists.
+var ErrStartupMemoryShortage = fmt.Errorf("%w: Hyper-V 启动内存不足", ErrConflict)
+
 var natNetwork = netip.MustParsePrefix(NATNetworkCIDR)
 
 // ValidNATAddress identifies addresses eligible for the shared router subnet.

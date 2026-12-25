@@ -101,13 +101,14 @@ type InventoryEvent struct {
 
 func (s *Service) HostProbe(ctx context.Context) (json.RawMessage, string) {
 	var p struct {
-		Name, OS, Version  string
-		LogicalCPU         int
-		Memory, FreeMemory uint64
-		Uptime             float64
-		CPUUse             *float64
-		Running, Instances int
-		Volumes            []struct {
+		Name, OS, Version     string
+		LogicalCPU            int
+		Memory, FreeMemory    uint64
+		HyperVAvailableMemory *uint64 `json:",omitempty"`
+		Uptime                float64
+		CPUUse                *float64
+		Running, Instances    int
+		Volumes               []struct {
 			DeviceID        string
 			Size, FreeSpace *uint64
 		}

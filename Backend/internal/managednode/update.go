@@ -145,7 +145,8 @@ func (c *Client) PrepareManagedUpdate(ctx context.Context, hostID, instanceID in
 		}
 	}
 	state := powerState(observed.State)
-	resize := attachmentID == 0 || op.CPU != instance.CPU || op.MemoryMB != instance.MemoryMB || op.DiskGB != instance.DiskGB || len(growth) > 0
+	quotaOnly := op.PortLimit != nil || op.DomainLimit != nil || op.FirewallEnabled != nil
+	resize := (attachmentID == 0 && !quotaOnly) || op.CPU != instance.CPU || op.MemoryMB != instance.MemoryMB || op.DiskGB != instance.DiskGB || len(growth) > 0
 	if resize {
 		if state != "stopped" {
 			return nil, failure("修改 CPU、内存或磁盘前请先关闭云主机，待关机完成后再提交")

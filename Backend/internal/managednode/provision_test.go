@@ -219,10 +219,14 @@ func TestReinstallWaitsForGuestBeforeInitializing(t *testing.T) {
 
 type crossOSHub struct {
 	provisionHub
-	legacy bool
-	static bool
-	vm     string
-	guest  string
+	legacy       bool
+	static       bool
+	configured   bool
+	pve          bool
+	noRecord     bool
+	activateData bool
+	vm           string
+	guest        string
 }
 
 func (h *crossOSHub) Query(ctx context.Context, id int64, op hostwire.Operation) (hostwire.Outcome, error) {
@@ -233,11 +237,20 @@ func (h *crossOSHub) Query(ctx context.Context, id int64, op hostwire.Operation)
 			{"id":4,"ref":"image-4","kind":"image","name":"ubuntu-guest.vhdx","guestOs":"linux","generation":1,"virtualSize":32212254720,"systemId":"ubuntu","displayName":"Ubuntu","osType":"ubuntu"},
 			{"id":5,"ref":"image-5","kind":"image","name":"win-guest.vhdx","guestOs":"windows","generation":1,"virtualSize":42949672960,"systemId":"win","displayName":"Windows"}
 		]}`
+		if h.pve {
+			result = strings.ReplaceAll(result, ".vhdx", ".qcow2")
+		}
 	case "capabilities":
 		if h.legacy {
 			return h.provisionHub.Query(ctx, id, op)
 		}
 		result = `{"guest-bootstrap.v1":{"identityInjection":true,"crossOSReinstall":true}}`
+		if h.activateData {
+			result = `{"guest-bootstrap.v1":{"identityInjection":true,"crossOSReinstall":true,"windowsDataActivation":true}}`
+		}
+		if h.configured {
+			result = `{"guest-bootstrap.v1":{"identityInjection":true,"crossOSReinstall":true,"configuredCrossOSReinstall":true}}`
+		}
 	case "get":
 		result = h.vm
 	case "instance.records":
@@ -245,12 +258,59 @@ func (h *crossOSHub) Query(ctx context.Context, id int64, op hostwire.Operation)
 		if h.static {
 			result = `[{"hostId":1,"id":3,"state":"ready"},{"hostId":1,"id":2,"state":"failed"}]`
 		}
+		if h.noRecord {
+			result = `[]`
+		}
 	case "guest.status":
 		result = `{"state":"online","environment":{"os":"` + h.guest + `"}}`
 	default:
 		return h.provisionHub.Query(ctx, id, op)
 	}
 	return hostwire.Outcome{State: "succeeded", Result: json.RawMessage(result)}, nil
+}
+
+func TestWindowsReinstallActivatesOnlyOneBoundDataDisk(t *testing.T) {
+	const system = `{"id":4,"role":"system","size":42949672960}`
+	const data = `,{"id":8,"role":"data","size":53687091200}`
+	for _, tc := range []struct {
+		name, extra       string
+		capable, activate bool
+	}{
+		{"supported", data, true, true},
+		{"old controller", data, false, false},
+		{"system only", "", true, false},
+		{"ambiguous", data + `,{"id":9,"role":"data","size":53687091200}`, true, false},
+		{"unbound", `,{"role":"data","size":53687091200}`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &crossOSHub{activateData: tc.capable, vm: `{"generation":1,"disks":[` + system + tc.extra + `]}`, guest: "windows"}
+			client := Client{Hub: h}
+			instance := master.Instance{ControllerHostID: 1, ControllerInstanceID: 2, OSType: "windows"}
+			op := master.Operation{Action: "reinstall", TaskID: "task", OS: "win-guest.vhdx", OSType: "windows", Password: "test-password"}
+			for range 2 {
+				if _, err := client.ExecuteManagedProvision(t.Context(), master.Node{Type: "hyperv"}, instance, op); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.activate {
+				if len(h.operations) != 8 {
+					t.Fatalf("unexpected stages: %d", len(h.operations))
+				}
+				return
+			}
+			if len(h.operations) != 10 || h.operations[4].Action != "guest.activate-data" || h.keys[4] != h.keys[9] || h.operations[3].Action != "guest.password" {
+				t.Fatalf("missing or unstable activation stage: %v", h.keys)
+			}
+			var payload map[string]int64
+			if json.Unmarshal(h.operations[4].Params, &payload) != nil || len(payload) != 2 || payload["volumeId"] != 8 || payload["sizeBytes"] != 53687091200 {
+				t.Fatalf("wrong data disk target: %s", h.operations[4].Params)
+			}
+			a, err := h.operations[4].Validate()
+			if err != nil || !a.Mutation || a.Host {
+				t.Fatalf("activation isn't an instance mutation: %+v %v", a, err)
+			}
+		})
+	}
 }
 
 func TestReinstallAcrossGuestOS(t *testing.T) {
@@ -278,6 +338,60 @@ func TestReinstallAcrossGuestOS(t *testing.T) {
 				json.Unmarshal(hub.operations[3].Params, &account) != nil || account.Username != tc.username ||
 				hub.operations[4].Action != "network.apply" {
 				t.Fatalf("wrong target: disk=%+v account=%+v", disk, account)
+			}
+		})
+	}
+}
+
+func TestReinstallConfiguredImport(t *testing.T) {
+	const guid = "16736dd6-79f3-4a17-a10e-f891662a2daa"
+	const vm = `{"name":"vm","guid":"` + guid + `","generation":1,"disks":[{"id":4,"role":"system","size":42949672960}],"nics":[{"id":7,"mac":"001122334455"}]}`
+	for _, tc := range []struct{ name, want string }{
+		{"import", ""},
+		{"old controller", "托管记录"},
+		{"failed record", "托管记录"},
+		{"wrong guid", "绑定"},
+		{"wrong mac", "网卡"},
+		{"unbound data disk", "磁盘"},
+		{"standard binding", ""},
+		{"pve binding", ""},
+		{"wrong origin", "绑定"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &crossOSHub{vm: vm, configured: tc.name != "old controller", static: tc.name == "failed record", noRecord: tc.name != "failed record", guest: "windows"}
+			instance := master.Instance{Name: "vm", ControllerHostID: 1, ControllerInstanceID: 2, ControllerVMID: guid, OS: "ubuntu", OSType: "ubuntu", Network: map[string]any{
+				"_qz_hyperv_origin": guid,
+				"eth1":              map[string]any{"ip": "192.168.9.9", "netmask": "255.255.255.0", "mac": "00:11:22:33:44:55"},
+			}}
+			switch tc.name {
+			case "wrong guid":
+				h.vm = strings.Replace(h.vm, guid, "f1b9f697-82f9-4037-9b80-4993e5f4bc59", 1)
+			case "wrong mac":
+				h.vm = strings.Replace(h.vm, "001122334455", "001122334456", 1)
+			case "unbound data disk":
+				h.vm = strings.Replace(h.vm, `"disks":[`, `"disks":[{"size":53687091200},`, 1)
+			case "standard binding", "pve binding":
+				delete(instance.Network, "_qz_hyperv_origin")
+			case "wrong origin":
+				instance.Network["_qz_hyperv_origin"] = "different-guid"
+			}
+			client := Client{Hub: h}
+			op := master.Operation{Action: "reinstall", TaskID: "task", OS: "win-guest.vhdx", OSType: "windows", Password: "test-password"}
+			platform := "hyperv"
+			if tc.name == "pve binding" {
+				platform = "kvm"
+				h.pve = true
+				op.OS = "win-guest.qcow2"
+			}
+			result, err := client.ExecuteManagedProvision(t.Context(), master.Node{Type: platform}, instance, op)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || len(h.operations) != 0 {
+					t.Fatalf("preflight: %v, stages=%d", err, len(h.operations))
+				}
+				return
+			}
+			if err != nil || result.State != "running" || len(h.operations) != 5 || h.operations[4].Action != "network.apply" {
+				t.Fatalf("state=%q, stages=%d, err=%v", result.State, len(h.operations), err)
 			}
 		})
 	}

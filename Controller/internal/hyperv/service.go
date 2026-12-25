@@ -139,7 +139,7 @@ func paramsInto(raw json.RawMessage, target any) error {
 }
 func actionMutation(a string) bool {
 	switch a {
-	case "firewall.create", "firewall.delete", "sync-time", "guest.grow-root", "guest.failover.set", "guest.failover.check", "web.create", "web.update", "web.delete", "web.reconcile":
+	case "firewall.create", "firewall.delete", "sync-time", "guest.grow-root", "guest.activate-data", "guest.failover.set", "guest.failover.check", "web.create", "web.update", "web.delete", "web.reconcile":
 		return true
 	case "instance.create", "instance.delete", "power", "update", "dvd", "boot", "disk.edit", "disk.reinstall", "snapshot.create", "snapshot.restore", "snapshot.delete", "backup.create", "backup.verify", "backup.restore", "backup.delete", "network.apply", "network.enabled", "guest.password", "nat.create", "nat.update", "nat.delete", "nat.rescue", "nat.normal":
 		return true
@@ -290,14 +290,20 @@ func (s *Service) run(ctx context.Context, b Binding, r Request) (any, error) {
 	}
 	if r.Action == "capabilities" {
 		native, ok := s.Guest.(NativeGuest)
+		_, canReplace := s.Platform.(diskReinstaller)
 		caps := map[string]any{
-			"guest-bootstrap.v1": map[string]bool{"identityInjection": ok && native.issuer != nil, "crossOSReinstall": ok && native.issuer != nil},
-			"portRange":          map[string]uint16{"start": uint16(s.Config.ForwardPortStart), "end": uint16(s.Config.ForwardPortEnd)},
-			"lifecycle.v1":       []string{"inventory", "power", "update"},
-			"storage.v1":         []string{"inventory", "expand", "maximum_iops", "replace_system_image"},
-			"media.v1":           []string{"catalog", "mount", "eject", "boot_order"},
-			"snapshot.v1":        []string{"list", "create", "restore", "delete"},
-			"backup.v1":          s.Config.BackupRoot != "", "guest-service.v1": s.Guest != nil,
+			"guest-bootstrap.v1": map[string]bool{
+				"identityInjection":          ok && native.issuer != nil,
+				"crossOSReinstall":           ok && native.issuer != nil,
+				"configuredCrossOSReinstall": ok && native.issuer != nil && (s.Config.VSOCK == nil || canReplace),
+				"windowsDataActivation":      s.Guest != nil,
+			},
+			"portRange":    map[string]uint16{"start": uint16(s.Config.ForwardPortStart), "end": uint16(s.Config.ForwardPortEnd)},
+			"lifecycle.v1": []string{"inventory", "power", "update"},
+			"storage.v1":   []string{"inventory", "expand", "maximum_iops", "replace_system_image"},
+			"media.v1":     []string{"catalog", "mount", "eject", "boot_order"},
+			"snapshot.v1":  []string{"list", "create", "restore", "delete"},
+			"backup.v1":    s.Config.BackupRoot != "", "guest-service.v1": s.Guest != nil,
 			"network.v1":      []string{"inventory", "connect", "disconnect", "egress"},
 			"guestStaticIPv4": s.Guest != nil, "port-mapping.v1": s.Router != nil,
 			"nativeRescue":    s.Router != nil && s.Rescue != nil && s.Config.RescueIP != "",
@@ -414,7 +420,7 @@ func (s *Service) run(ctx context.Context, b Binding, r Request) (any, error) {
 		return n.Status(ctx, b)
 	case "guest.failover.get", "guest.failover.set", "guest.failover.check":
 		return s.failover(ctx, b, r)
-	case "network.apply", "network.enabled", "guest.password", "guest.grow-root":
+	case "network.apply", "network.enabled", "guest.password", "guest.grow-root", "guest.activate-data":
 		return s.guestAction(ctx, b, r)
 	case "nat.list", "nat.create", "nat.update", "nat.delete", "nat.rescue", "nat.normal":
 		return s.nat(ctx, b, r)

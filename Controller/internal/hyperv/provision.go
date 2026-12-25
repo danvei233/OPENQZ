@@ -74,17 +74,18 @@ type instanceRecord struct {
 	DataVolume   string  `json:"dataVolume,omitempty"`
 	// Bytes remains the total commitment. DataBytes is the portion reserved
 	// separately on Hyper-V; old and co-located records have a zero split.
-	DataBytes   uint64    `json:"dataBytes,omitempty"`
-	Volume      string    `json:"volume"`
-	Directory   string    `json:"directory"`
-	Bytes       uint64    `json:"bytes"`
-	CPU         uint64    `json:"cpu"`
-	MemoryBytes uint64    `json:"memoryBytes"`
-	Binding     string    `json:"-"`
-	Request     string    `json:"-"`
-	Error       string    `json:"error,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	DataBytes     uint64    `json:"dataBytes,omitempty"`
+	Volume        string    `json:"volume"`
+	Directory     string    `json:"directory"`
+	Bytes         uint64    `json:"bytes"`
+	CPU           uint64    `json:"cpu"`
+	MemoryBytes   uint64    `json:"memoryBytes"`
+	Binding       string    `json:"-"`
+	ImportedDisks string    `json:"-"`
+	Request       string    `json:"-"`
+	Error         string    `json:"error,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 func (instanceRecord) TableName() string { return "hyperv_instance_records" }
@@ -100,7 +101,23 @@ func (s *Service) bindings(ctx context.Context) ([]Binding, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := append([]Binding{}, s.Config.Instances...)
+	// An imported VM can have a persisted replacement binding or a deletion
+	// tombstone. A restart must not re-enroll it from the static configuration.
+	overridden := make(map[host.ID]bool)
+	for _, row := range rows {
+		if row.ImportedDisks != "" {
+			overridden[row.ID] = true
+		}
+	}
+	out := make([]Binding, 0, len(s.Config.Instances)+len(rows))
+	for _, b := range s.Config.Instances {
+		if !overridden[b.ID] {
+			out = append(out, b)
+		}
+	}
+	if err := s.applyImportedGuestOS(ctx, out); err != nil {
+		return nil, err
+	}
 	for _, row := range rows {
 		if row.State != "ready" || row.Binding == "" {
 			continue
@@ -497,6 +514,14 @@ func (s *Service) checkCreateCapacity(ctx context.Context, p CreateParams) error
 	return nil
 }
 
+// Creation is a native allocation receipt. Only the provider that actually
+// created a new data disk may populate CreatedDataPath. Never persist or replay
+// that permission as part of an instance observation.
+type Creation struct {
+	Observed
+	CreatedDataPath string `json:"createdDataPath,omitempty"`
+}
+
 func (s *Service) create(ctx context.Context, r Request) (any, error) {
 	type initialNetwork struct {
 		CIDR    string   `json:"cidr"`
@@ -517,7 +542,11 @@ func (s *Service) create(ctx context.Context, r Request) (any, error) {
 		return nil, domain.ErrGuestBootstrap
 	}
 	if in.Password == "" && in.Network == nil {
-		return s.createDiskVM(ctx, r, p, false)
+		vm, err := s.createDiskVM(ctx, r, p, false)
+		if err != nil {
+			return nil, err
+		}
+		return vm.Observed, nil
 	}
 	if !p.Start || p.MediaID <= 0 || s.Guest == nil {
 		return nil, domain.ErrGuestBootstrap
@@ -574,6 +603,12 @@ func (s *Service) create(ctx context.Context, r Request) (any, error) {
 		case <-time.After(time.Second):
 		}
 	}
+	if p.GuestOS == "windows" && p.DataBytes > 0 {
+		reportProvision(ctx, "data", 0, 0)
+		if _, err = s.activateWindowsData(ctx, b, p.DataDiskID, p.DataBytes, vm.CreatedDataPath); err != nil {
+			return nil, fmt.Errorf("虚拟机已创建，Windows 数据盘准备失败: %w", err)
+		}
+	}
 	if in.Password != "" {
 		reportProvision(ctx, "password", 0, 0)
 		user := "root"
@@ -590,10 +625,10 @@ func (s *Service) create(ctx context.Context, r Request) (any, error) {
 			return nil, fmt.Errorf("虚拟机已创建，网络初始化失败: %w", err)
 		}
 	}
-	return vm, nil
+	return vm.Observed, nil
 }
 
-func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, rebuild bool) (any, error) {
+func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, rebuild bool) (*Creation, error) {
 	if r.InstanceID <= 0 || strings.TrimSpace(p.Name) == "" || len(p.Name) > 128 || strings.ContainsAny(p.Name, "\x00\r\n") ||
 		p.CPU < 1 || p.CPU > 2048 || p.MemoryBytes < 32<<20 || p.MemoryBytes%(1<<20) != 0 || p.SystemBytes < 1<<20 ||
 		p.DataBytes > 64<<40 || p.SystemBytes > 64<<40 || (p.Generation != 1 && p.Generation != 2) ||
@@ -763,7 +798,8 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 				return nil, err
 			}
 		}
-		return s.observe(ctx, binding)
+		vm, err := s.observe(ctx, binding)
+		return &Creation{Observed: vm}, err
 	}
 	if retryExisting {
 		if (record.State != "failed" && record.State != "provisioning") || binding.VMID != "" || binding.ID != r.InstanceID {
@@ -795,10 +831,11 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 		saveErr := s.Ledger.db.WithContext(saveCtx).Model(&record).Updates(map[string]any{"state": "failed", "error": nativeErr.Error()}).Error
 		return nil, errors.Join(nativeErr, saveErr)
 	}
-	var vm Observed
-	if err := json.Unmarshal(result, &vm); err != nil {
+	var created Creation
+	if err := json.Unmarshal(result, &created); err != nil {
 		return nil, err
 	}
+	vm := created.Observed
 	guid, err := uuid.Parse(vm.GUID)
 	if err != nil || guid == uuid.Nil {
 		return nil, errors.New("created VM returned an invalid GUID")
@@ -819,13 +856,15 @@ func (s *Service) createDiskVM(ctx context.Context, r Request, p CreateParams, r
 		}
 		err = json.Unmarshal(raw, &vm)
 	}
-	return vm.enrich(binding), err
+	created.Observed = vm.enrich(binding)
+	return &created, err
 }
 
 type DeleteParams struct {
-	DeleteStorage bool `json:"deleteStorage"`
-	DeleteBackups bool `json:"deleteBackups"`
-	Force         bool `json:"force"`
+	VMID          string `json:"vmId,omitempty"`
+	DeleteStorage bool   `json:"deleteStorage"`
+	DeleteBackups bool   `json:"deleteBackups"`
+	Force         bool   `json:"force"`
 }
 
 func (s *Service) deleteInstance(ctx context.Context, r Request) (any, error) {
@@ -836,18 +875,24 @@ func (s *Service) deleteInstance(ctx context.Context, r Request) (any, error) {
 	if s.Config.VSOCK != nil && !p.DeleteStorage {
 		return nil, domain.ErrPVEDelete
 	}
-	// Static imports have a VM binding but no storage ownership record.
-	// Reject before waiting on an unrelated image copy or changing any rule.
-	for _, existing := range s.Config.Instances {
-		if existing.ID == r.InstanceID {
-			return nil, domain.ErrImportedDeletion
-		}
-	}
 	s.Ledger.resourcesMu.Lock()
 	defer s.Ledger.resourcesMu.Unlock()
 	db := s.Ledger.db.WithContext(ctx)
 	var record instanceRecord
-	if err := db.Where("host_id=? AND id=?", s.Config.HostID, r.InstanceID).Take(&record).Error; err != nil {
+	err = db.Where("host_id=? AND id=?", s.Config.HostID, r.InstanceID).Take(&record).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		for _, b := range s.Config.Instances {
+			if b.ID == r.InstanceID {
+				record, err = s.prepareImportDelete(ctx, b, p)
+				if err != nil {
+					return nil, err
+				}
+				err = db.Create(&record).Error
+				break
+			}
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("load owned VM resource record: %w", err)
 	}
 	if record.State == "deleted" {
@@ -856,6 +901,9 @@ func (s *Service) deleteInstance(ctx context.Context, r Request) (any, error) {
 	var binding Binding
 	if err := json.Unmarshal([]byte(record.Binding), &binding); err != nil {
 		return nil, err
+	}
+	if (p.VMID != "" || record.ImportedDisks != "" && s.Config.VSOCK == nil) && !strings.EqualFold(binding.VMID, p.VMID) {
+		return nil, domain.ErrImportedDeletion
 	}
 	if err := db.Model(&record).Updates(map[string]any{"state": "deleting", "error": ""}).Error; err != nil {
 		return nil, err
@@ -881,6 +929,10 @@ func (s *Service) deleteInstance(ctx context.Context, r Request) (any, error) {
 
 func (r instanceRecord) storageParams() map[string]any {
 	params := map[string]any{"hostId": r.HostID, "instanceId": r.ID, "directory": r.Directory, "location": r.Location}
+	if r.ImportedDisks != "" {
+		params["importedDisks"] = json.RawMessage(r.ImportedDisks)
+		params["importedName"] = r.Name
+	}
 	if r.DataLocation != "" {
 		params["dataLocation"] = r.DataLocation
 	}

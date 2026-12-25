@@ -48,6 +48,11 @@ export function nodeCapacity(node, monitor) {
   }
 }
 
+export function startupMemory(host) {
+  const limits = [host?.freeMemory, host?.hypervAvailableMemory].filter(Number.isFinite)
+  return limits.length ? Math.min(...limits) : null
+}
+
 export function capacityShare(value, capacity) {
   return capacity && value !== '' && value != null && Number.isFinite(+value) && +value >= 0
     ? Number((100 * Number(value) / capacity).toFixed(1))
